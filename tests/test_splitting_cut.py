@@ -442,3 +442,125 @@ def test_fully_contained_cut_rejects_length_mismatch() -> None:
             detector_radius=100.0,
             detector_half_height=200.0,
         )
+
+
+def test_fully_contained_cut_rejects_positions_outside_detector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    positions = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [110.0, 0.0, 0.0],
+            [0.0, 0.0, 110.0],
+        ]
+    )
+
+    directions = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+
+    energies = np.array(
+        [
+            500.0,
+            500.0,
+            500.0,
+        ]
+    )
+
+    labels = np.array(
+        [
+            0,
+            0,
+            0,
+        ]
+    )
+
+    def mock_estimate_particle_range(
+        input_energies: np.ndarray,
+        input_labels: np.ndarray,
+        *,
+        threshold_energy: float,
+    ) -> np.ndarray:
+        # Only the first, inside event should reach range estimation.
+        np.testing.assert_allclose(
+            input_energies,
+            [500.0],
+        )
+        np.testing.assert_array_equal(
+            input_labels,
+            [0],
+        )
+
+        return np.array([10.0])
+
+    monkeypatch.setattr(
+        cuts_module,
+        "estimate_particle_range",
+        mock_estimate_particle_range,
+    )
+
+    actual = fully_contained_cut(
+        positions,
+        directions,
+        energies,
+        labels,
+        detector_radius=100.0,
+        detector_half_height=100.0,
+        range_scale=2.0,
+    )
+
+    expected = np.array(
+        [
+            True,
+            False,
+            False,
+        ]
+    )
+
+    np.testing.assert_array_equal(
+        actual,
+        expected,
+    )
+
+
+def test_fully_contained_cut_handles_all_positions_outside_detector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Range estimation must not run for outside events.")
+
+    monkeypatch.setattr(
+        cuts_module,
+        "estimate_particle_range",
+        fail_if_called,
+    )
+
+    actual = fully_contained_cut(
+        positions=[
+            [110.0, 0.0, 0.0],
+            [0.0, 0.0, 110.0],
+        ],
+        directions=[
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        energies=[
+            500.0,
+            500.0,
+        ],
+        labels=[
+            0,
+            1,
+        ],
+        detector_radius=100.0,
+        detector_half_height=100.0,
+    )
+
+    np.testing.assert_array_equal(
+        actual,
+        [False, False],
+    )

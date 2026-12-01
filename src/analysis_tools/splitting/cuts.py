@@ -466,21 +466,41 @@ def fully_contained_cut(
     if range_scale < 0.0:
         raise ValueError("range_scale must be non-negative.")
 
-    estimated_range = estimate_particle_range(
-        energies,
-        labels,
-        threshold_energy=threshold_energy,
-    )
-
-    towall = compute_towall(
+    # Events starting outside the detector cannot be fully contained.
+    wall = compute_wall(
         positions,
-        directions,
         radius=detector_radius,
         half_height=detector_half_height,
         axis=axis,
     )
 
-    return towall > range_scale * estimated_range
+    inside_mask = wall >= 0.0
+
+    result = np.zeros(
+        len(positions),
+        dtype=bool,
+    )
+
+    if not np.any(inside_mask):
+        return result
+
+    estimated_range = estimate_particle_range(
+        energies[inside_mask],
+        labels[inside_mask],
+        threshold_energy=threshold_energy,
+    )
+
+    towall = compute_towall(
+        positions[inside_mask],
+        directions[inside_mask],
+        radius=detector_radius,
+        half_height=detector_half_height,
+        axis=axis,
+    )
+
+    result[inside_mask] = towall > range_scale * estimated_range
+
+    return result
 
 
 def range_cut(
