@@ -27,6 +27,7 @@ from analysis_tools.io import load_hdf5
 from analysis_tools.splitting import (
     balanced_sample_indices,
     energy_cut,
+    fully_contained_cut,
     hit_count_cut,
     keep_event_cut,
     label_cut,
@@ -77,6 +78,39 @@ MAXIMUM_ENERGY: float | None = None
 MINIMUM_MOMENTUM: float | None = None
 MAXIMUM_MOMENTUM: float | None = None
 
+# Energy cuts by particle label
+ENERGY_CUTS_BY_LABEL = {
+    0: {
+        "minimum": None,
+        "maximum": None,
+    },
+    1: {
+        "minimum": None,
+        "maximum": None,
+    },
+    2: {
+        "minimum": None,
+        "maximum": None,
+    },
+}
+
+# Momentum cuts by particle label
+MOMENTUM_CUTS_BY_LABEL = {
+    0: {
+        "minimum": None,
+        "maximum": None,
+    },
+    1: {
+        "minimum": None,
+        "maximum": None,
+    },
+    2: {
+        "minimum": None,
+        "maximum": None,
+    },
+}
+
+
 # The HDF5 energies are interpreted as:
 #
 #   "total": total energy
@@ -92,6 +126,18 @@ MAXIMUM_WALL_CM: float | None = None
 
 MINIMUM_TOWALL_CM: float | None = None
 MAXIMUM_TOWALL_CM: float | None = None
+
+# Fully contained cut
+USE_FULLY_CONTAINED_CUT = False
+
+# Reproduce the runner_util.py definition:
+#
+#   towall > 2.0 * estimated particle range
+FULLY_CONTAINED_RANGE_SCALE = 2.0
+
+# Total energy of a muon used to calculate the momentum subtracted
+# from all particle momenta.
+FULLY_CONTAINED_THRESHOLD_ENERGY_MEV = 160.0
 
 # Coordinate settings
 # Use:
@@ -142,6 +188,11 @@ def towall_cut_enabled() -> bool:
     return MINIMUM_TOWALL_CM is not None or MAXIMUM_TOWALL_CM is not None
 
 
+def fully_contained_cut_enabled() -> bool:
+    """Return whether the fully contained cut is enabled."""
+    return USE_FULLY_CONTAINED_CUT
+
+
 def create_logger() -> logging.Logger:
     """Create a logger writing to the terminal and a log file."""
     OUTPUT_LOG.parent.mkdir(
@@ -189,6 +240,21 @@ def validate_settings() -> None:
     }:
         raise ValueError("ENERGY_TYPE must be 'total' or 'kinetic'.")
 
+    missing_energy_labels = set(ALLOWED_LABELS) - set(ENERGY_CUTS_BY_LABEL)
+
+    if missing_energy_labels:
+        raise ValueError(
+            f"ENERGY_CUTS_BY_LABEL is missing labels: {sorted(missing_energy_labels)}."
+        )
+
+    missing_momentum_labels = set(ALLOWED_LABELS) - set(MOMENTUM_CUTS_BY_LABEL)
+
+    if missing_momentum_labels:
+        raise ValueError(
+            "MOMENTUM_CUTS_BY_LABEL is missing labels: "
+            f"{sorted(missing_momentum_labels)}."
+        )
+
     if TRAIN_FRACTION < 0.0:
         raise ValueError("TRAIN_FRACTION must be non-negative.")
 
@@ -199,6 +265,17 @@ def validate_settings() -> None:
         raise ValueError(
             "TRAIN_FRACTION and VALIDATION_FRACTION must sum to at most 1."
         )
+    if FULLY_CONTAINED_RANGE_SCALE < 0.0:
+        raise ValueError("FULLY_CONTAINED_RANGE_SCALE must be non-negative.")
+
+    if FULLY_CONTAINED_THRESHOLD_ENERGY_MEV <= 0.0:
+        raise ValueError("FULLY_CONTAINED_THRESHOLD_ENERGY_MEV must be positive.")
+
+    if USE_FULLY_CONTAINED_CUT and DIRECTION_SOURCE not in {
+        "directions",
+        "angles",
+    }:
+        raise ValueError("Fully contained selection requires directions or angles.")
 
 
 def required_keys() -> list[str]:
@@ -225,6 +302,15 @@ def required_keys() -> list[str]:
         keys.append(POSITIONS_KEY)
 
     if towall_cut_enabled():
+        if DIRECTION_SOURCE == "directions":
+            keys.append(DIRECTIONS_KEY)
+        else:
+            keys.append(ANGLES_KEY)
+
+    if fully_contained_cut_enabled():
+        keys.append(ENERGIES_KEY)
+        keys.append(POSITIONS_KEY)
+
         if DIRECTION_SOURCE == "directions":
             keys.append(DIRECTIONS_KEY)
         else:
@@ -407,6 +493,24 @@ def log_settings(
         MINIMUM_TOWALL_CM,
         MAXIMUM_TOWALL_CM,
     )
+
+    logger.info("")
+    logger.info("Fully contained selection:")
+    logger.info(
+        "  Enabled: %s",
+        USE_FULLY_CONTAINED_CUT,
+    )
+
+    if USE_FULLY_CONTAINED_CUT:
+        logger.info(
+            "  Range scale: %s",
+            FULLY_CONTAINED_RANGE_SCALE,
+        )
+        logger.info(
+            "  Threshold energy %s",
+            FULLY_CONTAINED_THRESHOLD_ENERGY_MEV,
+        )
+        logger.info("  Definition: ToWall > scale * estimated range")
 
     logger.info("")
     logger.info("Sampling:")
@@ -758,6 +862,43 @@ def main() -> None:
         log_skipped_cut(
             logger,
             "ToWall selection",
+        )
+
+    # 9. Fully contained cut
+    if fully_contained_cut_enabled():
+        if energies is None:
+            raise ValueError("Energies are required for fully contained selection.")
+
+        if positions is None:
+            raise ValueError("Positions are required for fully contained selection.")
+
+        if directions is None:
+            raise ValueError("Directions are required for fully contained selection.")
+
+        active_indices = np.flatnonzero(selection_mask)
+
+        selection_mask = apply_cut(
+            selection_mask,
+            fully_contained_cut(
+                positions[active_indices],
+                directions[active_indices],
+                energies[active_indices],
+                labels[active_indices],
+                detector_radius=DETECTOR_RADIUS_CM,
+                detector_half_height=DETECTOR_HALF_HEIGHT_CM,
+                axis=2,
+                range_scale=FULLY_CONTAINED_RANGE_SCALE,
+                threshold_energy=(FULLY_CONTAINED_THRESHOLD_ENERGY_MEV),
+            ),
+            active_indices,
+            name="Fully contained selection",
+            logger=logger,
+        )
+
+    else:
+        log_skipped_cut(
+            logger,
+            "Fully contained selection",
         )
     # Candidate events
     candidate_indices = np.flatnonzero(selection_mask).astype(np.int64)

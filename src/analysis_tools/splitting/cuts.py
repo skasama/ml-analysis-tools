@@ -12,6 +12,7 @@ from analysis_tools.data import (
 )
 from analysis_tools.physics import (
     energy_to_momentum,
+    estimate_particle_range,
     kinetic_energy_to_momentum,
 )
 from analysis_tools.transforms.geometry import (
@@ -391,6 +392,97 @@ def towall_cut(
     )
 
 
+def fully_contained_cut(
+    positions: ArrayLike,
+    directions: ArrayLike,
+    energies: ArrayLike,
+    labels: ArrayLike,
+    *,
+    detector_radius: float,
+    detector_half_height: float,
+    axis: int = 2,
+    range_scale: float = 2.0,
+    threshold_energy: float = 160.0,
+) -> NDArray[np.bool_]:
+    """
+
+    Select events that are fully contained within the detector.
+
+    Parameters
+    ----------
+    positions : ArrayLike
+        Array of event positions in 3D space.
+    directions : ArrayLike
+        Array of event direction vectors in 3D space.
+    energies : ArrayLike
+        Array of event energies.
+    labels : ArrayLike
+        Array of particle labels for each event.
+    detector_radius : float
+        Radius of the cylindrical detector.
+    detector_half_height : float
+        Half-height of the cylindrical detector.
+    axis : int, optional
+        The axis along which to measure the distance to the wall. Default is 2 (z-axis).
+    range_scale : float, optional
+        Scale factor for the estimated particle range. Default is 2.0.
+    threshold_energy : float, optional
+        Energy threshold for range estimation. Default is 160.0 MeV.
+
+    Returns
+    -------
+    NDArray[np.bool_]
+        Boolean mask indicating events that are fully contained within the detector.
+    """
+    positions = as_vector_array(
+        positions,
+        size=3,
+        name="positions",
+    ).astype(float)
+
+    directions = as_vector_array(
+        directions,
+        size=3,
+        name="directions",
+    ).astype(float)
+
+    energies = as_scalar_array(
+        energies,
+        name="energies",
+    ).astype(float)
+
+    labels = as_integer_array(
+        labels,
+        name="labels",
+    )
+
+    validate_same_length(
+        positions,
+        directions,
+        energies,
+        labels,
+    )
+
+    if range_scale < 0.0:
+        raise ValueError("range_scale must be non-negative.")
+
+    estimated_range = estimate_particle_range(
+        energies,
+        labels,
+        threshold_energy=threshold_energy,
+    )
+
+    towall = compute_towall(
+        positions,
+        directions,
+        radius=detector_radius,
+        half_height=detector_half_height,
+        axis=axis,
+    )
+
+    return towall > range_scale * estimated_range
+
+
 def range_cut(
     values: ArrayLike,
     *,
@@ -441,6 +533,64 @@ def range_cut(
             np.inf,
         )
         mask &= values <= inclusive_maximum
+
+    return mask
+
+
+def label_dependent_range_cut(
+    values: ArrayLike,
+    labels: ArrayLike,
+    cuts_by_label: dict[int, dict[str, float | None]],
+    *,
+    name: str = "value",
+) -> NDArray[np.bool_]:
+    """
+
+    Apply different minimum and maximum values to each label.
+
+    Parameters
+    ----------
+    values : ArrayLike
+        Array of values to check.
+    labels : ArrayLike
+        Array of particle labels for each event.
+    cuts_by_label : dict[int, dict[str, float | None]]
+        Dictionary mapping particle labels to their corresponding minimum and
+        maximum values.
+        Each entry should be a dictionary with keys "minimum" and "maximum",
+        where the values are floats or None.
+    name : str, optional
+        Name of the values for error messages. Default is "value".
+    Returns
+    -------
+    NDArray[np.bool_]
+        Boolean mask indicating values within the specified range.
+    """
+    values = as_scalar_array(
+        values,
+        name=name,
+    ).astype(float)
+
+    labels = as_integer_array(
+        labels,
+        name="labels",
+    )
+
+    validate_same_length(values, labels)
+
+    mask = np.ones(len(labels), dtype=bool)
+
+    for label, limits in cuts_by_label.items():
+        label_mask = labels == label
+
+        minimum = limits.get("minimum")
+        maximum = limits.get("maximum")
+
+        if minimum is not None:
+            mask[label_mask] &= values[label_mask] >= minimum
+
+        if maximum is not None:
+            mask[label_mask] &= values[label_mask] <= maximum
 
     return mask
 

@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+import analysis_tools.splitting.cuts as cuts_module
 from analysis_tools.physics import (
     Particle,
     momentum_to_energy,
@@ -8,6 +9,7 @@ from analysis_tools.physics import (
 from analysis_tools.splitting import (
     combine_cuts,
     energy_cut,
+    fully_contained_cut,
     hit_count_cut,
     keep_event_cut,
     label_cut,
@@ -222,3 +224,221 @@ def test_towall_cut_with_y_axis() -> None:
         mask,
         [True, False],
     )
+
+
+def test_fully_contained_cut_compares_towall_with_scaled_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    positions = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ]
+    )
+
+    directions = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ]
+    )
+
+    energies = np.array(
+        [
+            500.0,
+            500.0,
+            500.0,
+        ]
+    )
+
+    labels = np.array(
+        [
+            0,
+            1,
+            2,
+        ]
+    )
+
+    # At the detector center with a radial direction,
+    # ToWall is 100 cm for all three events.
+    #
+    # With range_scale=2:
+    #
+    #   100 > 2 * 49  -> True
+    #   100 > 2 * 50  -> False
+    #   100 > 2 * 51  -> False
+    estimated_ranges = np.array(
+        [
+            49.0,
+            50.0,
+            51.0,
+        ]
+    )
+
+    def mock_estimate_particle_range(
+        input_energies: np.ndarray,
+        input_labels: np.ndarray,
+        *,
+        threshold_energy: float,
+    ) -> np.ndarray:
+        np.testing.assert_allclose(
+            input_energies,
+            energies,
+        )
+        np.testing.assert_array_equal(
+            input_labels,
+            labels,
+        )
+        assert threshold_energy == pytest.approx(160.0)
+
+        return estimated_ranges
+
+    monkeypatch.setattr(
+        cuts_module,
+        "estimate_particle_range",
+        mock_estimate_particle_range,
+    )
+
+    actual = fully_contained_cut(
+        positions,
+        directions,
+        energies,
+        labels,
+        detector_radius=100.0,
+        detector_half_height=200.0,
+        range_scale=2.0,
+        threshold_energy=160.0,
+    )
+
+    expected = np.array(
+        [
+            True,
+            False,
+            False,
+        ]
+    )
+
+    np.testing.assert_array_equal(
+        actual,
+        expected,
+    )
+
+
+def test_fully_contained_cut_uses_detector_endcap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    positions = np.array(
+        [
+            [0.0, 0.0, 80.0],
+            [0.0, 0.0, 80.0],
+        ]
+    )
+
+    directions = np.array(
+        [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+
+    energies = np.array(
+        [
+            500.0,
+            500.0,
+        ]
+    )
+
+    labels = np.array(
+        [
+            0,
+            0,
+        ]
+    )
+
+    # The upper endcap is at z=100 cm, so ToWall is 20 cm.
+    estimated_ranges = np.array(
+        [
+            9.0,
+            11.0,
+        ]
+    )
+
+    def mock_estimate_particle_range(
+        input_energies: np.ndarray,
+        input_labels: np.ndarray,
+        *,
+        threshold_energy: float,
+    ) -> np.ndarray:
+        return estimated_ranges
+
+    monkeypatch.setattr(
+        cuts_module,
+        "estimate_particle_range",
+        mock_estimate_particle_range,
+    )
+
+    actual = fully_contained_cut(
+        positions,
+        directions,
+        energies,
+        labels,
+        detector_radius=100.0,
+        detector_half_height=100.0,
+        range_scale=2.0,
+    )
+
+    expected = np.array(
+        [
+            True,
+            False,
+        ]
+    )
+
+    np.testing.assert_array_equal(
+        actual,
+        expected,
+    )
+
+
+def test_fully_contained_cut_rejects_negative_range_scale() -> None:
+    with pytest.raises(
+        ValueError,
+        match="range_scale must be non-negative",
+    ):
+        fully_contained_cut(
+            positions=[[0.0, 0.0, 0.0]],
+            directions=[[1.0, 0.0, 0.0]],
+            energies=[500.0],
+            labels=[0],
+            detector_radius=100.0,
+            detector_half_height=200.0,
+            range_scale=-1.0,
+        )
+
+
+def test_fully_contained_cut_rejects_length_mismatch() -> None:
+    with pytest.raises(
+        ValueError,
+        match="lengths do not match",
+    ):
+        fully_contained_cut(
+            positions=[
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ],
+            directions=[
+                [1.0, 0.0, 0.0],
+            ],
+            energies=[
+                500.0,
+                600.0,
+            ],
+            labels=[
+                0,
+                1,
+            ],
+            detector_radius=100.0,
+            detector_half_height=200.0,
+        )

@@ -1,6 +1,7 @@
 from analysis_tools.splitting.cuts import (
     combine_cuts,
     energy_cut,
+    fully_contained_cut,
     hit_count_cut,
     keep_event_cut,
     label_cut,
@@ -23,6 +24,7 @@ from analysis_tools.splitting.split import (
 __all__ = [
     "combine_cuts",
     "energy_cut",
+    "fully_contained_cut",
     "hit_count_cut",
     "keep_event_cut",
     "label_cut",
