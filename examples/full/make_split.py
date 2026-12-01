@@ -478,16 +478,40 @@ def log_settings(
         "  Use keep_event: %s",
         USE_KEEP_EVENT,
     )
-    logger.info(
-        "  Energy: [%s, %s] MeV",
-        MINIMUM_ENERGY,
-        MAXIMUM_ENERGY,
-    )
-    logger.info(
-        "  Momentum: [%s, %s] MeV/c",
-        MINIMUM_MOMENTUM,
-        MAXIMUM_MOMENTUM,
-    )
+    logger.info("  Energy cuts by label:")
+
+    for label in ALLOWED_LABELS:
+        limits = ENERGY_CUTS_BY_LABEL.get(
+            label,
+            {
+                "minimum": None,
+                "maximum": None,
+            },
+        )
+
+        logger.info(
+            "    Label %d: [%s, %s]",
+            label,
+            limits["minimum"],
+            limits["maximum"],
+        )
+    logger.info("  Momentum cuts by label:")
+
+    for label in ALLOWED_LABELS:
+        limits = MOMENTUM_CUTS_BY_LABEL.get(
+            label,
+            {
+                "minimum": None,
+                "maximum": None,
+            },
+        )
+
+        logger.info(
+            "    Label %d: [%s, %s]",
+            label,
+            limits["minimum"],
+            limits["maximum"],
+        )
     logger.info(
         "  Energy type: %s",
         ENERGY_TYPE,
