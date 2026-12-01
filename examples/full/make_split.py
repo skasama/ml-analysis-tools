@@ -26,11 +26,11 @@ from analysis_tools.data import (
 from analysis_tools.io import load_hdf5
 from analysis_tools.splitting import (
     balanced_sample_indices,
-    energy_cut,
     fully_contained_cut,
     hit_count_cut,
     keep_event_cut,
     label_cut,
+    label_dependent_range_cut,
     momentum_cut,
     sample_indices,
     split_indices,
@@ -169,8 +169,11 @@ def hit_cut_enabled() -> bool:
 
 
 def energy_cut_enabled() -> bool:
-    """Return whether the energy cut is enabled."""
-    return MINIMUM_ENERGY is not None or MAXIMUM_ENERGY is not None
+    """Return whether any label-dependent energy cut is enabled."""
+    return any(
+        limits["minimum"] is not None or limits["maximum"] is not None
+        for limits in ENERGY_CUTS_BY_LABEL.values()
+    )
 
 
 def momentum_cut_enabled() -> bool:
@@ -759,16 +762,17 @@ def main() -> None:
     # 5. Energy cut
     if energy_cut_enabled():
         if energies is None:
-            raise ValueError("Energy cut is enabled, but energies were not loaded.")
+            raise ValueError("Energies are required for energy selection.")
 
         active_indices = np.flatnonzero(selection_mask)
 
         selection_mask = apply_cut(
             selection_mask,
-            energy_cut(
+            label_dependent_range_cut(
                 energies[active_indices],
-                minimum=MINIMUM_ENERGY,
-                maximum=MAXIMUM_ENERGY,
+                labels[active_indices],
+                ENERGY_CUTS_BY_LABEL,
+                name="energy",
             ),
             active_indices,
             name="Energy selection",
