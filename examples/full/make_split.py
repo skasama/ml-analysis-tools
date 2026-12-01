@@ -24,6 +24,10 @@ from analysis_tools.data import (
     hit_counts_from_indices,
 )
 from analysis_tools.io import load_hdf5
+from analysis_tools.physics import (
+    energy_to_momentum,
+    kinetic_energy_to_momentum,
+)
 from analysis_tools.splitting import (
     balanced_sample_indices,
     fully_contained_cut,
@@ -31,7 +35,6 @@ from analysis_tools.splitting import (
     keep_event_cut,
     label_cut,
     label_dependent_range_cut,
-    momentum_cut,
     sample_indices,
     split_indices,
     towall_cut,
@@ -177,8 +180,11 @@ def energy_cut_enabled() -> bool:
 
 
 def momentum_cut_enabled() -> bool:
-    """Return whether the momentum cut is enabled."""
-    return MINIMUM_MOMENTUM is not None or MAXIMUM_MOMENTUM is not None
+    """Return whether any label-dependent momentum cut is enabled."""
+    return any(
+        limits["minimum"] is not None or limits["maximum"] is not None
+        for limits in MOMENTUM_CUTS_BY_LABEL.values()
+    )
 
 
 def wall_cut_enabled() -> bool:
@@ -760,45 +766,37 @@ def main() -> None:
             "Valid-data selection",
         )
     # 5. Energy cut
-    if energy_cut_enabled():
-        if energies is None:
-            raise ValueError("Energies are required for energy selection.")
-
-        active_indices = np.flatnonzero(selection_mask)
-
-        selection_mask = apply_cut(
-            selection_mask,
-            label_dependent_range_cut(
-                energies[active_indices],
-                labels[active_indices],
-                ENERGY_CUTS_BY_LABEL,
-                name="energy",
-            ),
-            active_indices,
-            name="Energy selection",
-            logger=logger,
-        )
-
-    else:
-        log_skipped_cut(
-            logger,
-            "Energy selection",
-        )
-    # 6. Momentum cut
     if momentum_cut_enabled():
         if energies is None:
             raise ValueError("Momentum cut is enabled, but energies were not loaded.")
 
         active_indices = np.flatnonzero(selection_mask)
 
+        active_energies = energies[active_indices]
+        active_labels = labels[active_indices]
+
+        if ENERGY_TYPE == "total":
+            momenta = energy_to_momentum(
+                active_energies,
+                active_labels,
+            )
+
+        elif ENERGY_TYPE == "kinetic":
+            momenta = kinetic_energy_to_momentum(
+                active_energies,
+                active_labels,
+            )
+
+        else:
+            raise ValueError("ENERGY_TYPE must be 'total' or 'kinetic'.")
+
         selection_mask = apply_cut(
             selection_mask,
-            momentum_cut(
-                energies[active_indices],
-                labels[active_indices],
-                energy_type=ENERGY_TYPE,
-                minimum=MINIMUM_MOMENTUM,
-                maximum=MAXIMUM_MOMENTUM,
+            label_dependent_range_cut(
+                momenta,
+                active_labels,
+                MOMENTUM_CUTS_BY_LABEL,
+                name="momentum",
             ),
             active_indices,
             name="Momentum selection",
@@ -810,6 +808,7 @@ def main() -> None:
             logger,
             "Momentum selection",
         )
+
     # 7. Wall cut
     if wall_cut_enabled():
         if positions is None:

@@ -615,6 +615,70 @@ def label_dependent_range_cut(
     return mask
 
 
+def label_dependent_momentum_cut(
+    energies: ArrayLike,
+    labels: ArrayLike,
+    cuts_by_label: dict[int, dict[str, float | None]],
+    *,
+    energy_type: Literal["total", "kinetic"] = "total",
+) -> NDArray[np.bool_]:
+    """
+
+    Apply different momentum cuts to each label, calculated from energy
+    and particle label.
+
+    Parameters
+    ----------
+    energies : ArrayLike
+        Array of energies for each event.
+    labels : ArrayLike
+        Array of particle labels for each event.
+    cuts_by_label : dict[int, dict[str, float | None]]
+        Dictionary mapping particle labels to their corresponding minimum and
+        maximum momentum values.
+        Each entry should be a dictionary with keys "minimum" and "maximum",
+        where the values are floats or None.
+    energy_type : Literal["total", "kinetic"], optional
+        Type of energy to use for momentum calculation. Default is "total".
+
+    Returns
+    -------
+    NDArray[np.bool_]
+        Boolean mask indicating events that pass the momentum cuts.
+    """
+    energies = as_scalar_array(
+        energies,
+        name="energies",
+    ).astype(float)
+
+    labels = as_integer_array(
+        labels,
+        name="labels",
+    )
+
+    validate_same_length(energies, labels)
+
+    if energy_type == "total":
+        momentum = energy_to_momentum(
+            energies,
+            labels,
+        )
+    elif energy_type == "kinetic":
+        momentum = kinetic_energy_to_momentum(
+            energies,
+            labels,
+        )
+    else:
+        raise ValueError("energy_type must be 'total' or 'kinetic'.")
+
+    return label_dependent_range_cut(
+        momentum,
+        labels,
+        cuts_by_label,
+        name="momentum",
+    )
+
+
 def combine_cuts(
     *masks: ArrayLike,
 ) -> NDArray[np.bool_]:
