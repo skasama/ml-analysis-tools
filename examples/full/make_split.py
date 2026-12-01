@@ -24,16 +24,13 @@ from analysis_tools.data import (
     hit_counts_from_indices,
 )
 from analysis_tools.io import load_hdf5
-from analysis_tools.physics import (
-    energy_to_momentum,
-    kinetic_energy_to_momentum,
-)
 from analysis_tools.splitting import (
     balanced_sample_indices,
     fully_contained_cut,
     hit_count_cut,
     keep_event_cut,
     label_cut,
+    label_dependent_momentum_cut,
     label_dependent_range_cut,
     sample_indices,
     split_indices,
@@ -790,37 +787,45 @@ def main() -> None:
             "Valid-data selection",
         )
     # 5. Energy cut
+    if energy_cut_enabled():
+        if energies is None:
+            raise ValueError("Energy cut is enabled, but energies were not loaded.")
+
+        active_indices = np.flatnonzero(selection_mask)
+
+        selection_mask = apply_cut(
+            selection_mask,
+            label_dependent_range_cut(
+                energies[active_indices],
+                labels[active_indices],
+                ENERGY_CUTS_BY_LABEL,
+                name="energy",
+            ),
+            active_indices,
+            name="Energy selection",
+            logger=logger,
+        )
+
+    else:
+        log_skipped_cut(
+            logger,
+            "Energy selection",
+        )
+
+    # 6. Momentum cut
     if momentum_cut_enabled():
         if energies is None:
             raise ValueError("Momentum cut is enabled, but energies were not loaded.")
 
         active_indices = np.flatnonzero(selection_mask)
 
-        active_energies = energies[active_indices]
-        active_labels = labels[active_indices]
-
-        if ENERGY_TYPE == "total":
-            momenta = energy_to_momentum(
-                active_energies,
-                active_labels,
-            )
-
-        elif ENERGY_TYPE == "kinetic":
-            momenta = kinetic_energy_to_momentum(
-                active_energies,
-                active_labels,
-            )
-
-        else:
-            raise ValueError("ENERGY_TYPE must be 'total' or 'kinetic'.")
-
         selection_mask = apply_cut(
             selection_mask,
-            label_dependent_range_cut(
-                momenta,
-                active_labels,
+            label_dependent_momentum_cut(
+                energies[active_indices],
+                labels[active_indices],
                 MOMENTUM_CUTS_BY_LABEL,
-                name="momentum",
+                energy_type=ENERGY_TYPE,
             ),
             active_indices,
             name="Momentum selection",
