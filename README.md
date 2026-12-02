@@ -55,6 +55,7 @@ uncertainty plot.
 | `examples/full/plot_direction_regression.py` | Direction residuals, opening angles, and degree-based angular metrics |
 | `examples/full/plot_energy_regression.py` | Absolute and fractional energy residuals and profiles |
 | `examples/full/plot_classification.py` | Classification performance and score-based metrics |
+| `examples/full/analyze_predictions.py` | Evaluate prediction arrays or fiTQun `.hy` inputs, inspect source-event trends, and display events |
 | `examples/full/plot_resolution_dependencies.py` | Resolution versus Wall, ToWall, and energy |
 | `examples/full/plot_classification_dependencies.py` | Efficiency and purity versus event dependencies |
 | `examples/full/plot_resolution_dependencies_ml_vs_fitqun.py` | Multi-task resolution dependencies for ML and fiTQun |
@@ -70,6 +71,13 @@ input samples and optional event-ID alignment. For example:
 ```bash
 uv run python examples/full/compare_vertex_samples.py
 ```
+
+`analyze_predictions.py` supports split/recut filtering by original source
+event IDs through `indices.npy`. When that file is omitted, prediction row
+`i` is assumed to correspond to source row `i`; after filtering, the inferred
+IDs are retained for further selection and event display. Three-component
+regression outputs require an explicit `TASK` of `vertex` or `direction`.
+Use `INPUT_FORMAT = "fitqun"` to evaluate the standard fiTQun `.hy` layout.
 
 ### Notebooks
 

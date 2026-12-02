@@ -934,6 +934,7 @@ def main() -> None:
         val_idxs=recut.validation,
         test_idxs=recut.test,
         selected_idxs=recut.selected,
+        candidate_idxs=np.flatnonzero(selection_mask).astype(np.int64),
         parent_train_idxs=parent.train,
         parent_val_idxs=parent.validation,
         parent_test_idxs=parent.test,

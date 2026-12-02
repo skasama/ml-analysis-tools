@@ -4,6 +4,7 @@ from analysis_tools.analysis.evaluation import (
     evaluate,
     evaluate_dependency,
 )
+from analysis_tools.analysis.predictions import PredictionAnalysis
 from analysis_tools.analysis.vertex_regression import (
     VertexQuantities,
     VertexRegressionResult,
@@ -20,4 +21,5 @@ __all__ = [
     "MetricResult",
     "evaluate",
     "evaluate_dependency",
+    "PredictionAnalysis",
 ]
