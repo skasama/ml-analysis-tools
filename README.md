@@ -79,6 +79,14 @@ IDs are retained for further selection and event display. Three-component
 regression outputs require an explicit `TASK` of `vertex` or `direction`.
 Use `INPUT_FORMAT = "fitqun"` to evaluate the standard fiTQun `.hy` layout.
 
+### Analysis template
+
+Start a new study by copying `examples/templates/analysis_template.py`.
+Configure the input arrays, optional original event HDF5 file, task type,
+split/recut NPZ, and optional event display near the top. Three-component
+regression tasks must be labeled as `vertex` or `direction`; omit
+`indices.npy` only when predictions are in original HDF5 row order.
+
 ### Notebooks
 
 Open the notebooks from the repository root:
