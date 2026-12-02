@@ -71,13 +71,6 @@ MAXIMUM_HITS: int | None = 11146
 
 USE_KEEP_EVENT = True
 
-# Energy and momentum cuts
-MINIMUM_ENERGY: float | None = None
-MAXIMUM_ENERGY: float | None = None
-
-MINIMUM_MOMENTUM: float | None = None
-MAXIMUM_MOMENTUM: float | None = None
-
 # Energy cuts by particle label
 ENERGY_CUTS_BY_LABEL = {
     0: {
