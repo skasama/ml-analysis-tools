@@ -5,6 +5,7 @@ Edit the input and analysis settings below, then run:
     uv run python examples/full/analysis.py
 """
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,11 +43,14 @@ from analysis_tools.quantities import (
 from analysis_tools.quantities import (
     calculate_vertex_quantities as calculate_vertex_analysis_quantities,
 )
+from analysis_tools.splitting import fully_contained_cut
 from analysis_tools.transforms.geometry import (
     compute_towall,
     compute_wall,
     normalize_vectors,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class MLData:
@@ -265,7 +269,7 @@ def plot_truth_vs_prediction(
     title: str | None = None,
     label: str | None = None,
     color: str | None = "tab:blue",
-    alpha: float = 0.3,
+    alpha: float = 0.18,
     marker_size: float = 5.0,
     reference_line: bool = True,
     equal_aspect: bool = True,
@@ -377,23 +381,29 @@ def plot_vertex_truth_vs_prediction(
     return figure
 
 
-def print_vertex_statistics(
+def _log_vertex_statistics(
     name: str,
     residual_estimates: dict[str, ResolutionBiasEstimate],
     error_estimate: BootstrapEstimate,
 ) -> None:
-    """Print point estimates and bootstrap 68% confidence intervals."""
-    print(f"\n{name} vertex statistics [cm]")
+    """Log point estimates and bootstrap 68% confidence intervals."""
+    logger.info("%s vertex statistics [cm]", name)
     for label, estimate in residual_estimates.items():
-        print(
-            f"  {label}: resolution={estimate.resolution.estimate:.6g} "
-            f"[{estimate.resolution.lower:.6g}, {estimate.resolution.upper:.6g}], "
-            f"bias={estimate.bias.estimate:.6g} "
-            f"[{estimate.bias.lower:.6g}, {estimate.bias.upper:.6g}]"
+        logger.info(
+            "  %s: resolution=%.6g [%.6g, %.6g], bias=%.6g [%.6g, %.6g]",
+            label,
+            estimate.resolution.estimate,
+            estimate.resolution.lower,
+            estimate.resolution.upper,
+            estimate.bias.estimate,
+            estimate.bias.lower,
+            estimate.bias.upper,
         )
-    print(
-        f"  3D error: resolution={error_estimate.estimate:.6g} "
-        f"[{error_estimate.lower:.6g}, {error_estimate.upper:.6g}]"
+    logger.info(
+        "  3D error: resolution=%.6g [%.6g, %.6g]",
+        error_estimate.estimate,
+        error_estimate.lower,
+        error_estimate.upper,
     )
 
 
@@ -454,6 +464,34 @@ def make_common_bin_edges(
     return make_bin_edges(minimum, maximum, width)
 
 
+def _plot_event_count_bars(
+    axis: Axes,
+    centers: NDArray,
+    counts_by_method: dict[str, NDArray],
+    *,
+    bin_width: float,
+) -> None:
+    """Draw grouped, translucent event-count bars below a profile."""
+    method_count = len(counts_by_method)
+    if method_count == 0:
+        return
+    bar_width = bin_width * 0.8 / method_count
+    for index, (name, counts) in enumerate(counts_by_method.items()):
+        offset = (index - (method_count - 1) / 2) * bar_width
+        axis.bar(
+            centers + offset,
+            counts,
+            width=bar_width,
+            color=METHOD_COLORS.get(name, f"C{index}"),
+            alpha=EVENT_COUNT_ALPHA,
+            label=f"{name} (N={int(np.sum(counts)):,})",
+            linewidth=0.4,
+        )
+    axis.set_ylabel("Events / bin")
+    axis.grid(alpha=0.25, axis="y")
+    axis.legend(fontsize=8)
+
+
 def apply_event_selections(
     event_variables: dict[str, NDArray],
 ) -> NDArray[np.bool_]:
@@ -487,6 +525,25 @@ def apply_event_selections(
             mask &= values == rule["equals"]
         if "in" in rule:
             mask &= np.isin(values, rule["in"])
+    if USE_FULLY_CONTAINED_SELECTION:
+        required = ("positions", "directions", "true_energy", "label")
+        missing = [key for key in required if key not in event_variables]
+        if missing:
+            raise KeyError(
+                "Fully-contained selection requires event variables: "
+                f"{', '.join(missing)}."
+            )
+        mask &= fully_contained_cut(
+            event_variables["positions"],
+            event_variables["directions"],
+            event_variables["true_energy"],
+            event_variables["label"],
+            detector_radius=DETECTOR_CONFIG.radius_cm,
+            detector_half_height=DETECTOR_CONFIG.half_height_cm,
+            axis=DETECTOR_AXIS,
+            range_scale=FULLY_CONTAINED_RANGE_SCALE,
+            threshold_energy=FULLY_CONTAINED_THRESHOLD_ENERGY_MEV,
+        )
     return mask
 
 
@@ -497,7 +554,10 @@ def _selection_keys() -> tuple[str, ...]:
         "towall",
         "source_index",
     }
-    return tuple(key for key in EVENT_SELECTIONS if key not in derived_variables)
+    keys = [key for key in EVENT_SELECTIONS if key not in derived_variables]
+    if USE_FULLY_CONTAINED_SELECTION:
+        keys.append(EVENT_VARIABLE_ALIASES["label"])
+    return tuple(dict.fromkeys(keys))
 
 
 def _ml_event_variables(
@@ -510,6 +570,11 @@ def _ml_event_variables(
         for alias in EVENT_SELECTIONS
         if alias in EVENT_VARIABLE_ALIASES
     )
+    if USE_FULLY_CONTAINED_SELECTION:
+        selected_alias_keys = (
+            *selected_alias_keys,
+            EVENT_VARIABLE_ALIASES["label"],
+        )
     source_required_keys = tuple(
         EVENT_VARIABLE_ALIASES.get(key, key) for key in required_keys
     )
@@ -615,6 +680,8 @@ def _fitqun_loaded_keys() -> tuple[str, ...]:
     if ANALYSIS_TYPE == "classification":
         keys.add(FITQUN_TRUTH_LABELS_KEY)
         keys.update(FITQUN_CLASSIFICATION_KEYS.values())
+    if USE_FULLY_CONTAINED_SELECTION:
+        keys.add(FITQUN_EVENT_VARIABLE_KEYS["label"])
     keys.update(
         key
         for alias, key in FITQUN_EVENT_VARIABLE_KEYS.items()
@@ -654,16 +721,24 @@ def _common_source_indices(
 def _shared_selection_for_methods(
     event_variables: dict[str, dict[str, NDArray]],
 ) -> dict[str, NDArray[np.bool_]]:
-    return {
+    masks = {
         name: apply_event_selections(variables)
         for name, variables in event_variables.items()
     }
+    for name, mask in masks.items():
+        logger.info(
+            "%s event selection: %d/%d events retained.",
+            name,
+            np.count_nonzero(mask),
+            len(mask),
+        )
+    return masks
 
 
 def _save_figure(figure: Figure, filename: str) -> None:
     output_path = OUTPUT_DIRECTORY / filename
     figure.savefig(output_path, dpi=PLOT_DPI, bbox_inches="tight")
-    print(f"Saved: {output_path}")
+    logger.info("Saved figure: %s", output_path)
     if not SHOW_FIGURES:
         plt.close(figure)
 
@@ -695,7 +770,7 @@ def save_binned_profile_results(
                     arrays[f"{prefix}/counts"] = binned.counts
     output_path = OUTPUT_DIRECTORY / filename
     np.savez_compressed(output_path, **arrays)
-    print(f"Saved: {output_path}")
+    logger.info("Saved profile data: %s", output_path)
 
 
 def plot_vertex_distributions(
@@ -736,6 +811,7 @@ def plot_vertex_distributions(
                 histtype=HISTOGRAM_TYPE,
                 density=HISTOGRAM_DENSITY,
                 linewidth=HISTOGRAM_LINEWIDTH,
+                alpha=PROFILE_ALPHA,
             )
 
         if key != "error_3d":
@@ -789,6 +865,7 @@ def plot_value_distributions(
                 histtype=HISTOGRAM_TYPE,
                 density=HISTOGRAM_DENSITY,
                 linewidth=HISTOGRAM_LINEWIDTH,
+                alpha=PROFILE_ALPHA,
             )
         axis.set_xlabel(f"{label} [{unit}]")
         axis.set_ylabel("Density" if HISTOGRAM_DENSITY else "Events")
@@ -848,16 +925,20 @@ def plot_bootstrap_profiles(
                 else bias_dependent_variables
             )
             figure, axes = plt.subplots(
-                1,
+                2,
                 len(plotted_variables),
-                figsize=(6.0 * len(plotted_variables), 4.8),
+                figsize=(6.0 * len(plotted_variables), 6.2),
                 squeeze=False,
+                sharex="col",
+                gridspec_kw={"height_ratios": (3, 1)},
             )
-            for axis, (quantity, quantity_label) in zip(
-                axes[0],
+            for column, (quantity, quantity_label) in enumerate(
                 plotted_variables,
-                strict=True,
             ):
+                axis = axes[0, column]
+                count_axis = axes[1, column]
+                counts_by_method: dict[str, NDArray] = {}
+                centers = None
                 for index, name in enumerate(method_data):
                     estimate = results[independent_key][name][quantity]
                     binned = (
@@ -865,6 +946,8 @@ def plot_bootstrap_profiles(
                         if statistic == "resolution"
                         else estimate.bias
                     )
+                    centers = binned.centers
+                    counts_by_method[name] = binned.counts
                     valid = (binned.counts >= DEPENDENCE_MINIMUM_EVENTS) & np.isfinite(
                         binned.estimate
                     )
@@ -876,23 +959,35 @@ def plot_bootstrap_profiles(
                         binned.lower[valid],
                         binned.upper[valid],
                         color=color,
+                        alpha=PROFILE_ALPHA,
                     )
                     axis.plot(
                         binned.centers[valid],
                         binned.estimate[valid],
-                        label=name,
+                        label=(
+                            f"{name} (median={np.median(binned.estimate[valid]):.3g})"
+                        ),
                         color=color,
                         marker="o",
                         linestyle="-",
+                        alpha=PROFILE_ALPHA,
                     )
                 axis.set_xlabel(independent_label)
                 axis.set_ylabel(quantity_label)
                 axis.set_title(quantity_label)
                 axis.grid(alpha=0.3)
                 if axis.get_legend_handles_labels()[0]:
-                    axis.legend()
+                    axis.legend(fontsize=8)
+                if centers is not None:
+                    _plot_event_count_bars(
+                        count_axis,
+                        centers,
+                        counts_by_method,
+                        bin_width=bin_width,
+                    )
+                    count_axis.set_xlabel(independent_label)
             figure.suptitle(f"Vertex/Regression {statistic} vs {independent_label}")
-            figure.tight_layout()
+            figure.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
             _save_figure(
                 figure,
                 f"{filename_prefix}_{statistic}_vs_{independent_key}.png",
@@ -1031,7 +1126,7 @@ def _print_regression_summaries(
 ) -> None:
     bias_quantities = quantities if bias_quantities is None else bias_quantities
     for name, method in methods.items():
-        print(f"\n{name} regression statistics")
+        logger.info("%s regression statistics", name)
         for key in quantities:
             values = np.asarray(method[key], dtype=float)
             if key in bias_quantities:
@@ -1062,7 +1157,7 @@ def _print_regression_summaries(
                 message += (
                     f", bias={bias.estimate:.6g} [{bias.lower:.6g}, {bias.upper:.6g}]"
                 )
-            print(message)
+            logger.info("%s", message)
 
 
 def _decode_ml_predictions(scores: ArrayLike) -> NDArray[np.int64]:
@@ -1150,6 +1245,12 @@ def _ratio_with_wilson(
     return lower_error, upper_error
 
 
+def _mean_profile_label(values: NDArray, valid: NDArray[np.bool_]) -> str:
+    if not np.any(valid):
+        return "n/a"
+    return f"{np.mean(values[valid]):.2f}"
+
+
 def _plot_classification_dependencies(
     methods: dict[str, dict[str, NDArray]],
     class_labels: NDArray[np.int64],
@@ -1161,20 +1262,28 @@ def _plot_classification_dependencies(
             width=bin_width,
         )
         efficiency_figure, efficiency_axes = plt.subplots(
-            1,
+            2,
             len(class_labels),
-            figsize=(6.0 * len(class_labels), 5.0),
+            figsize=(6.0 * len(class_labels), 6.4),
             squeeze=False,
+            sharex="col",
+            gridspec_kw={"height_ratios": (3, 1)},
         )
         mispid_figure, mispid_axes = plt.subplots(
-            1,
+            2,
             len(class_labels),
-            figsize=(6.0 * len(class_labels), 5.0),
+            figsize=(6.0 * len(class_labels), 6.4),
             squeeze=False,
+            sharex="col",
+            gridspec_kw={"height_ratios": (3, 1)},
         )
         for class_index, class_label in enumerate(class_labels):
             efficiency_axis = efficiency_axes[0, class_index]
+            efficiency_count_axis = efficiency_axes[1, class_index]
             mispid_axis = mispid_axes[0, class_index]
+            mispid_count_axis = mispid_axes[1, class_index]
+            event_counts_by_method: dict[str, NDArray] = {}
+            profile_centers = None
             for method_index, (name, method) in enumerate(methods.items()):
                 x = method["event_variables"][independent_key]
                 predictions = method["predictions"]
@@ -1192,6 +1301,8 @@ def _plot_classification_dependencies(
                     edges,
                     class_label=int(class_label),
                 )
+                profile_centers = centers
+                event_counts_by_method[name] = event_counts
                 valid = event_counts >= DEPENDENCE_MINIMUM_EVENTS
                 color = METHOD_COLORS.get(name, f"C{method_index}")
                 base_key = f"{independent_key}/{name}/truth_{class_label}"
@@ -1227,7 +1338,11 @@ def _plot_classification_dependencies(
                         linestyle=linestyle,
                         marker="o",
                         capsize=2.0,
-                        label=f"{name} {label}",
+                        label=(
+                            f"{name} {label} "
+                            f"(mean={_mean_profile_label(ratio, ratio_valid)})"
+                        ),
+                        alpha=PROFILE_ALPHA,
                     )
 
                 for predicted_label in class_labels:
@@ -1266,9 +1381,28 @@ def _plot_classification_dependencies(
                         marker="o",
                         linestyle="-",
                         capsize=2.0,
-                        label=f"{name}: {class_label}->{predicted_label}",
+                        label=(
+                            f"{name}: {class_label}->{predicted_label} "
+                            f"(mean={_mean_profile_label(mispid, mispid_valid)})"
+                        ),
+                        alpha=PROFILE_ALPHA,
                     )
 
+            if profile_centers is not None:
+                _plot_event_count_bars(
+                    efficiency_count_axis,
+                    profile_centers,
+                    event_counts_by_method,
+                    bin_width=bin_width,
+                )
+                _plot_event_count_bars(
+                    mispid_count_axis,
+                    profile_centers,
+                    event_counts_by_method,
+                    bin_width=bin_width,
+                )
+                efficiency_count_axis.set_xlabel(independent_label)
+                mispid_count_axis.set_xlabel(independent_label)
             efficiency_axis.set_title(f"Class {class_label}")
             efficiency_axis.set_xlabel(independent_label)
             efficiency_axis.set_ylabel("Efficiency / purity")
@@ -1287,8 +1421,8 @@ def _plot_classification_dependencies(
             f"Classification efficiency and purity vs {independent_label}"
         )
         mispid_figure.suptitle(f"Classification mis-PID vs {independent_label}")
-        efficiency_figure.tight_layout()
-        mispid_figure.tight_layout()
+        efficiency_figure.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
+        mispid_figure.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
         _save_figure(
             efficiency_figure,
             f"classification_efficiency_purity_vs_{independent_key}.png",
@@ -1299,7 +1433,7 @@ def _plot_classification_dependencies(
         )
     output_path = OUTPUT_DIRECTORY / CLASSIFICATION_PROFILE_DATA_FILENAME
     np.savez_compressed(output_path, **profile_arrays)
-    print(f"Saved: {output_path}")
+    logger.info("Saved classification profile data: %s", output_path)
 
 
 def run_analysis(
@@ -1311,9 +1445,9 @@ def run_analysis(
     if not ml_datasets and fitqun_dataset is None:
         raise ValueError("Configure at least one ML dataset or fiTQun input.")
     if not ml_datasets:
-        print("Skipping ML analysis: no ML datasets are configured.")
+        logger.info("Skipping ML analysis: no ML datasets are configured.")
     if fitqun_dataset is None:
-        print("Skipping fiTQun analysis: no fiTQun input is configured.")
+        logger.info("Skipping fiTQun analysis: no fiTQun input is configured.")
     if analysis_type == "vertex":
         run_vertex_analysis(ml_datasets, fitqun_dataset)
     elif analysis_type == "energy":
@@ -1427,7 +1561,7 @@ def run_vertex_analysis(
             seed=BOOTSTRAP_SEED,
             minimum_events=BOOTSTRAP_MINIMUM_EVENTS,
         )
-        print_vertex_statistics(ml_data.name, residual_estimates, error_estimate)
+        _log_vertex_statistics(ml_data.name, residual_estimates, error_estimate)
         method_quantities[ml_data.name] = quantities
         method_data[ml_data.name] = {
             "event_variables": event_variables,
@@ -1494,7 +1628,7 @@ def run_vertex_analysis(
             seed=BOOTSTRAP_SEED,
             minimum_events=BOOTSTRAP_MINIMUM_EVENTS,
         )
-        print_vertex_statistics(
+        _log_vertex_statistics(
             fitqun_data.name,
             fitqun_residual_estimates,
             fitqun_error_estimate,
@@ -1906,11 +2040,13 @@ def run_classification_analysis(
         )
         efficiencies = classification_efficiency(matrix)
         purities = classification_purity(matrix)
-        print(f"\n{name} classification metrics")
+        logger.info("%s classification metrics", name)
         for index, label in enumerate(labels):
-            print(
-                f"  class {label}: efficiency={efficiencies[index]:.6g}, "
-                f"purity={purities[index]:.6g}"
+            logger.info(
+                "  class %s: efficiency=%.6g, purity=%.6g",
+                label,
+                efficiencies[index],
+                purities[index],
             )
             truth_count = int(np.sum(matrix[index]))
             if truth_count == 0:
@@ -1918,9 +2054,11 @@ def run_classification_analysis(
             for other_index, other_label in enumerate(labels):
                 if other_index == index:
                     continue
-                print(
-                    f"    mis-PID {label}->{other_label}: "
-                    f"{matrix[index, other_index] / truth_count:.6g}"
+                logger.info(
+                    "    mis-PID %s->%s: %.6g",
+                    label,
+                    other_label,
+                    matrix[index, other_index] / truth_count,
                 )
         for normalize, suffix in ((None, "counts"), ("true", "truth_normalized")):
             figure, _ = plot_confusion_matrix(
@@ -1984,6 +2122,10 @@ DEPENDENCE_VARIABLES = (
 )
 EVENT_SELECTIONS: dict[str, dict[str, object]] = {}
 USE_COMMON_EVENT_SELECTION = False
+USE_FULLY_CONTAINED_SELECTION = False
+DETECTOR_AXIS = 2
+FULLY_CONTAINED_RANGE_SCALE = 2.0
+FULLY_CONTAINED_THRESHOLD_ENERGY_MEV = 160.0
 
 EVENT_VARIABLE_ALIASES = {
     "positions": "positions",
@@ -2018,7 +2160,10 @@ HISTOGRAM_BINS = 100
 HISTOGRAM_DENSITY = False
 HISTOGRAM_TYPE = "step"
 HISTOGRAM_LINEWIDTH = 1.5
+PROFILE_ALPHA = 0.65
+EVENT_COUNT_ALPHA = 0.3
 PLOT_DPI = 200
+LOG_LEVEL = logging.INFO
 METHOD_COLORS = {
     "GAT": "tab:blue",
     "CheRP": "tab:orange",
@@ -2093,14 +2238,27 @@ FITQUN_RECONSTRUCTION_KEYS = {
 
 def main() -> None:
     """Load configured inputs and run the selected analysis."""
+    logging.basicConfig(
+        level=LOG_LEVEL,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
     if ANALYSIS_TYPE not in FITQUN_RECONSTRUCTION_KEYS:
         raise ValueError(f"Unsupported ANALYSIS_TYPE: {ANALYSIS_TYPE!r}.")
     if not ml_datasets and fitqun_data is None:
         raise ValueError("Configure at least one ML dataset or fiTQun input.")
+    logger.info("Starting %s analysis.", ANALYSIS_TYPE)
     for data in ml_datasets:
         data.load()
+        logger.info("Loaded ML dataset %s: %d events.", data.name, data.event_count)
     if fitqun_data is not None:
         fitqun_data.load(keys=_fitqun_loaded_keys())
+        assert fitqun_data.result is not None
+        logger.info(
+            "Loaded fiTQun dataset %s: %d events.",
+            fitqun_data.name,
+            len(fitqun_data.result[FITQUN_TRUTH_POSITIONS_KEY]),
+        )
     run_analysis(
         ml_datasets=ml_datasets,
         fitqun_dataset=fitqun_data,

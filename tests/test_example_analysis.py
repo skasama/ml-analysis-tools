@@ -25,8 +25,9 @@ ANALYSIS_SPEC.loader.exec_module(analysis)
 def test_vertex_analysis_stores_residuals_and_saves_existing_plot(
     tmp_path,
     monkeypatch,
-    capsys,
+    caplog,
 ) -> None:
+    caplog.set_level(analysis.logging.INFO)
     event_path = tmp_path / "events.h5"
     with h5py.File(event_path, "w") as event_file:
         event_file["positions"] = np.zeros((3, 3))
@@ -121,7 +122,7 @@ def test_vertex_analysis_stores_residuals_and_saves_existing_plot(
     profile_file = np.load(tmp_path / analysis.VERTEX_PROFILE_DATA_FILENAME)
     assert "wall/test/x/resolution/counts" in profile_file
     assert "wall/test/error_3d/bias/counts" not in profile_file
-    assert "resolution=" in capsys.readouterr().out
+    assert "resolution=" in caplog.text
 
 
 def test_distribution_plots_use_shared_edges_for_overlaid_methods() -> None:
@@ -151,6 +152,45 @@ def test_distribution_plots_use_shared_edges_for_overlaid_methods() -> None:
             second_edges = axis.patches[1].get_xy()[:, 0]
             np.testing.assert_allclose(first_edges, second_edges)
     finally:
+        analysis.plt.close(figure)
+
+
+def test_dependency_profiles_include_event_counts_and_summary_labels(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(analysis, "BOOTSTRAP_SAMPLES", 5)
+    monkeypatch.setattr(analysis, "DEPENDENCE_MINIMUM_EVENTS", 2)
+    figures = []
+    monkeypatch.setattr(
+        analysis,
+        "_save_figure",
+        lambda figure, filename: figures.append((figure, filename)),
+    )
+    x_values = np.array([0.1, 0.2, 0.3, 0.4, 1.1, 1.2, 1.3, 1.4])
+    method_data = {
+        "ML": {
+            "event_variables": {"x": x_values},
+            "quantities": {"residual": np.array([-2, -1, 0, 1, 0, 1, 2, 3])},
+        }
+    }
+
+    analysis.plot_bootstrap_profiles(
+        method_data,
+        independent_variables=(("x", "X", 1.0),),
+        dependent_variables=(("residual", "Resolution"),),
+        bias_dependent_variables=(("residual", "Bias"),),
+        filename_prefix="test",
+    )
+
+    assert len(figures) == 2
+    for figure, _ in figures:
+        assert len(figure.axes) == 2
+        assert figure.axes[0].lines[0].get_alpha() == analysis.PROFILE_ALPHA
+        count_axis = figure.axes[1]
+        assert count_axis.get_ylabel() == "Events / bin"
+        assert len(count_axis.patches) == 2
+        assert count_axis.get_legend_handles_labels()[1] == ["ML (N=8)"]
+        assert "median=" in figure.axes[0].get_legend_handles_labels()[1][0]
         analysis.plt.close(figure)
 
 
@@ -196,6 +236,65 @@ def test_event_selection_supports_ranges_and_categories(monkeypatch) -> None:
     np.testing.assert_array_equal(mask, [False, True, False, False])
 
 
+def test_fully_contained_selection_loads_labels_and_applies_src_cut(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    event_path = tmp_path / "events.h5"
+    positions = np.zeros((2, 3))
+    directions = np.tile([1.0, 0.0, 0.0], (2, 1))
+    energies = np.array([300.0, 500.0])
+    labels = np.array([0, 1])
+    with h5py.File(event_path, "w") as event_file:
+        event_file["positions"] = positions
+        event_file["directions"] = directions
+        event_file["energies"] = energies
+        event_file["labels"] = labels
+
+    ml_data = analysis.MLData("ML", "t", "p", "i", event_path)
+    ml_data.result = PredictionData(
+        predictions=np.zeros((2, 3)),
+        targets=np.zeros((2, 3)),
+        indices=np.array([0, 1]),
+    )
+    monkeypatch.setattr(analysis, "USE_FULLY_CONTAINED_SELECTION", True)
+    monkeypatch.setattr(analysis, "ANALYSIS_TYPE", "vertex")
+    assert (
+        analysis.FITQUN_EVENT_VARIABLE_KEYS["label"] in analysis._fitqun_loaded_keys()
+    )
+    received = {}
+
+    def fake_fully_contained_cut(
+        actual_positions,
+        actual_directions,
+        actual_energies,
+        actual_labels,
+        **kwargs,
+    ):
+        received.update(kwargs)
+        np.testing.assert_array_equal(actual_positions, positions)
+        np.testing.assert_array_equal(actual_directions, directions)
+        np.testing.assert_array_equal(actual_energies, energies)
+        np.testing.assert_array_equal(actual_labels, labels)
+        return np.array([True, False])
+
+    monkeypatch.setattr(analysis, "fully_contained_cut", fake_fully_contained_cut)
+    event_variables = analysis._ml_event_variables(
+        ml_data,
+        required_keys=("positions", "directions", "true_energy"),
+    )
+    selection = analysis.apply_event_selections(event_variables)
+
+    np.testing.assert_array_equal(selection, [True, False])
+    assert received == {
+        "detector_radius": analysis.DETECTOR_CONFIG.radius_cm,
+        "detector_half_height": analysis.DETECTOR_CONFIG.half_height_cm,
+        "axis": analysis.DETECTOR_AXIS,
+        "range_scale": analysis.FULLY_CONTAINED_RANGE_SCALE,
+        "threshold_energy": analysis.FULLY_CONTAINED_THRESHOLD_ENERGY_MEV,
+    }
+
+
 def test_common_event_selection_uses_fitqun_rows_and_ml_indices(monkeypatch) -> None:
     ml_one = analysis.MLData("one", "t", "p", "i", "d")
     ml_one.result = PredictionData(
@@ -218,7 +317,8 @@ def test_common_event_selection_uses_fitqun_rows_and_ml_indices(monkeypatch) -> 
     np.testing.assert_array_equal(common, [2])
 
 
-def test_main_loads_ml_and_root_fitqun_inputs(tmp_path, monkeypatch) -> None:
+def test_main_loads_ml_and_root_fitqun_inputs(tmp_path, monkeypatch, caplog) -> None:
+    caplog.set_level(analysis.logging.INFO)
     targets_path = tmp_path / "targets.npy"
     predictions_path = tmp_path / "predictions.npy"
     indices_path = tmp_path / "indices.npy"
@@ -258,9 +358,12 @@ def test_main_loads_ml_and_root_fitqun_inputs(tmp_path, monkeypatch) -> None:
     np.testing.assert_array_equal(ml_data.indices, [1, 0])
     np.testing.assert_array_equal(ml_data.predictions, np.ones((2, 3)))
     assert "positions" in fitqun_data.result
+    assert "Starting vertex analysis" in caplog.text
+    assert "Loaded ML dataset test: 2 events" in caplog.text
 
 
-def test_run_analysis_accepts_ml_only_and_fitqun_only(monkeypatch, capsys) -> None:
+def test_run_analysis_accepts_ml_only_and_fitqun_only(monkeypatch, caplog) -> None:
+    caplog.set_level(analysis.logging.INFO)
     calls = []
     monkeypatch.setattr(
         analysis,
@@ -274,9 +377,8 @@ def test_run_analysis_accepts_ml_only_and_fitqun_only(monkeypatch, capsys) -> No
     analysis.run_analysis([], fitqun_data, "vertex")
 
     assert calls == [(ml_datasets, None), ([], fitqun_data)]
-    output = capsys.readouterr().out
-    assert "Skipping fiTQun analysis" in output
-    assert "Skipping ML analysis" in output
+    assert "Skipping fiTQun analysis" in caplog.text
+    assert "Skipping ML analysis" in caplog.text
 
 
 def test_run_analysis_requires_at_least_one_input() -> None:
@@ -328,8 +430,9 @@ def _configure_small_analysis(tmp_path, monkeypatch) -> None:
 def test_vertex_analysis_runs_with_either_input_source(
     tmp_path,
     monkeypatch,
-    capsys,
+    caplog,
 ) -> None:
+    caplog.set_level(analysis.logging.INFO)
     event_count = 8
     event_path = tmp_path / "events.h5"
     with h5py.File(event_path, "w") as event_file:
@@ -370,9 +473,8 @@ def test_vertex_analysis_runs_with_either_input_source(
 
     assert (tmp_path / "ML_vertex_truth_vs_prediction.png").is_file()
     assert (tmp_path / "fiTQun_vertex_truth_vs_prediction.png").is_file()
-    output = capsys.readouterr().out
-    assert "Skipping fiTQun analysis" in output
-    assert "Skipping ML analysis" in output
+    assert "Skipping fiTQun analysis" in caplog.text
+    assert "Skipping ML analysis" in caplog.text
 
 
 def test_energy_analysis_runs_with_configured_total_energy_keys(
@@ -487,6 +589,14 @@ def test_classification_analysis_runs_with_configured_nll_hypotheses(
     )
     monkeypatch.setattr(analysis, "FITQUN_SCORE_PREFERENCE", "minimum")
     _configure_small_analysis(tmp_path, monkeypatch)
+    saved_figures = []
+    save_figure = analysis._save_figure
+
+    def capture_figure(figure, filename):
+        save_figure(figure, filename)
+        saved_figures.append((filename, figure))
+
+    monkeypatch.setattr(analysis, "_save_figure", capture_figure)
 
     analysis.run_classification_analysis([ml_data], fitqun_data)
 
@@ -494,3 +604,15 @@ def test_classification_analysis_runs_with_configured_nll_hypotheses(
     assert (tmp_path / "classification_efficiency_purity_vs_true_energy.png").is_file()
     assert (tmp_path / "classification_mispid_vs_wall.png").is_file()
     assert (tmp_path / analysis.CLASSIFICATION_PROFILE_DATA_FILENAME).is_file()
+    for filename in (
+        "classification_efficiency_purity_vs_wall.png",
+        "classification_mispid_vs_wall.png",
+    ):
+        figure = next(
+            item for saved_name, item in saved_figures if saved_name == filename
+        )
+        assert len(figure.axes) == 4
+        for count_axis in figure.axes[2:]:
+            assert count_axis.get_ylabel() == "Events / bin"
+            assert count_axis.patches
+        assert "mean=" in figure.axes[0].get_legend_handles_labels()[1][0]
