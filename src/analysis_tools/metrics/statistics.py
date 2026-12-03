@@ -165,13 +165,13 @@ def central_interval_resolution(
     lower_quantile: float,
     upper_quantile: float,
 ) -> float:
-    """Calculate half the width of a central quantile interval."""
+    """Calculate the width of a central quantile interval."""
     values = _finite_vector(values)
     _validate_quantiles(lower_quantile, upper_quantile, name="resolution")
 
     lower, upper = np.quantile(values, [lower_quantile, upper_quantile])
 
-    return float((upper - lower) / 2.0)
+    return float(upper - lower)
 
 
 def bootstrap_resolution(
@@ -344,7 +344,7 @@ def binned_bootstrap_resolution_bias(
             [resolution_lower, resolution_upper],
             axis=1,
         )
-        resolution_samples = (quantiles[1] - quantiles[0]) / 2.0
+        resolution_samples = quantiles[1] - quantiles[0]
         bias_samples = np.mean(resampled, axis=1)
 
         resolution_lower_bound[bin_index], resolution_upper_bound[bin_index] = (
