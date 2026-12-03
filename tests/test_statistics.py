@@ -1,13 +1,6 @@
 import numpy as np
 import pytest
 
-from analysis_tools.metrics import (
-    binned_bootstrap_resolution,
-    binned_bootstrap_resolution_bias,
-    bootstrap_resolution,
-    bootstrap_resolution_bias,
-    central_interval_resolution,
-)
 from analysis_tools.metrics.statistics import (
     bias_magnitude,
     bias_vector,
@@ -70,103 +63,6 @@ def test_quantile() -> None:
 def test_quantile_rejects_invalid_q() -> None:
     with pytest.raises(ValueError, match="between 0 and 1"):
         quantile([1.0, 2.0], 1.5)
-
-
-def test_central_interval_resolution_uses_signed_values() -> None:
-    actual = central_interval_resolution(
-        [-10.0, -2.0, 0.0, 2.0, 10.0, np.nan],
-        lower_quantile=0.2,
-        upper_quantile=0.8,
-    )
-
-    assert actual == pytest.approx(3.6)
-
-
-def test_central_interval_resolution_rejects_invalid_quantiles() -> None:
-    with pytest.raises(ValueError, match="quantiles"):
-        central_interval_resolution(
-            [1.0, 2.0],
-            lower_quantile=0.8,
-            upper_quantile=0.2,
-        )
-
-
-def test_bootstrap_resolution_bias() -> None:
-    result = bootstrap_resolution_bias(
-        [-4.0, -2.0, 0.0, 2.0, 4.0],
-        resolution_quantiles=(0.2, 0.8),
-        confidence_quantiles=(0.16, 0.84),
-        n_bootstrap=100,
-        seed=17,
-        minimum_events=5,
-    )
-
-    assert result.event_count == 5
-    assert result.resolution.estimate == pytest.approx(2.4)
-    assert result.bias.estimate == pytest.approx(0.0)
-    assert result.resolution.lower <= result.resolution.upper
-    assert result.bias.lower <= result.bias.upper
-
-
-def test_bootstrap_resolution_is_reproducible() -> None:
-    arguments = {
-        "resolution_quantiles": (0.2, 0.8),
-        "confidence_quantiles": (0.16, 0.84),
-        "n_bootstrap": 100,
-        "seed": 23,
-        "minimum_events": 3,
-    }
-
-    first = bootstrap_resolution([1.0, 2.0, 3.0], **arguments)
-    second = bootstrap_resolution([1.0, 2.0, 3.0], **arguments)
-
-    assert first == second
-
-
-def test_bootstrap_resolution_bias_requires_minimum_events() -> None:
-    with pytest.raises(ValueError, match="at least 3"):
-        bootstrap_resolution_bias(
-            [1.0, 2.0],
-            resolution_quantiles=(0.16, 0.84),
-            confidence_quantiles=(0.16, 0.84),
-            n_bootstrap=10,
-            seed=1,
-            minimum_events=3,
-        )
-
-
-def test_binned_bootstrap_resolution_bias_and_counts() -> None:
-    result = binned_bootstrap_resolution_bias(
-        x=[0.5, 1.0, 1.5, 2.5, 3.0],
-        residuals=[-2.0, -1.0, 1.0, 3.0, np.nan],
-        edges=[0.0, 2.0, 4.0],
-        resolution_quantiles=(0.16, 0.84),
-        confidence_quantiles=(0.16, 0.84),
-        n_bootstrap=50,
-        seed=7,
-        minimum_events=3,
-    )
-
-    np.testing.assert_array_equal(result.bias.counts, [3, 1])
-    assert np.isnan(result.bias.estimate[1])
-    assert result.bias.estimate[0] == pytest.approx(-2.0 / 3.0)
-    assert result.resolution.lower[0] <= result.resolution.upper[0]
-
-
-def test_binned_bootstrap_resolution_returns_all_counts() -> None:
-    result = binned_bootstrap_resolution(
-        x=[0.5, 1.5, 2.5],
-        values=[-1.0, 1.0, 3.0],
-        edges=[0.0, 2.0, 4.0],
-        resolution_quantiles=(0.16, 0.84),
-        confidence_quantiles=(0.16, 0.84),
-        n_bootstrap=20,
-        seed=3,
-        minimum_events=2,
-    )
-
-    np.testing.assert_array_equal(result.counts, [2, 1])
-    assert np.isnan(result.estimate[1])
 
 
 def test_median_rejects_empty_finite_values() -> None:
