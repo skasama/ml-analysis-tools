@@ -4,6 +4,7 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+import pytest
 
 from analysis_tools.io import PredictionData
 
@@ -95,10 +96,11 @@ def test_vertex_analysis_stores_residuals_and_saves_existing_plot(
     analysis.run_vertex_analysis([ml_data], fitqun_data)
 
     residuals = predicted_positions - target_positions
-    expected_radius_residuals = (
-        analysis.calculate_vertex_quantities(predicted_positions).r
-        - analysis.calculate_vertex_quantities(target_positions).r
+    expected_vertex_quantities = analysis.calculate_vertex_analysis_quantities(
+        predicted_positions,
+        target_positions,
     )
+    expected_radius_residuals = expected_vertex_quantities.residual_r
 
     for index, label in enumerate(("x", "y", "z")):
         np.testing.assert_allclose(
@@ -258,6 +260,30 @@ def test_main_loads_ml_and_root_fitqun_inputs(tmp_path, monkeypatch) -> None:
     assert "positions" in fitqun_data.result
 
 
+def test_run_analysis_accepts_ml_only_and_fitqun_only(monkeypatch, capsys) -> None:
+    calls = []
+    monkeypatch.setattr(
+        analysis,
+        "run_vertex_analysis",
+        lambda ml_datasets, fitqun_data: calls.append((ml_datasets, fitqun_data)),
+    )
+
+    ml_datasets = [object()]
+    analysis.run_analysis(ml_datasets, None, "vertex")
+    fitqun_data = object()
+    analysis.run_analysis([], fitqun_data, "vertex")
+
+    assert calls == [(ml_datasets, None), ([], fitqun_data)]
+    output = capsys.readouterr().out
+    assert "Skipping fiTQun analysis" in output
+    assert "Skipping ML analysis" in output
+
+
+def test_run_analysis_requires_at_least_one_input() -> None:
+    with pytest.raises(ValueError, match="at least one ML dataset or fiTQun input"):
+        analysis.run_analysis([], None, "vertex")
+
+
 def _make_method_inputs(tmp_path, predictions, targets):
     event_count = len(targets)
     positions = np.zeros((event_count, 3))
@@ -297,6 +323,56 @@ def _configure_small_analysis(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(analysis, "BOOTSTRAP_SAMPLES", 5)
     monkeypatch.setattr(analysis, "BOOTSTRAP_MINIMUM_EVENTS", 3)
     monkeypatch.setattr(analysis, "DEPENDENCE_MINIMUM_EVENTS", 2)
+
+
+def test_vertex_analysis_runs_with_either_input_source(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    event_count = 8
+    event_path = tmp_path / "events.h5"
+    with h5py.File(event_path, "w") as event_file:
+        event_file["positions"] = np.zeros((event_count, 3))
+        event_file["directions"] = np.tile([0.0, 0.0, 1.0], (event_count, 1))
+        event_file["energies"] = np.linspace(100.0, 500.0, event_count)
+
+    targets = np.full((event_count, 3), 0.5)
+    predictions = targets + np.linspace(-0.02, 0.02, event_count)[:, None]
+    ml_data = analysis.MLData("ML", "unused", "unused", "unused", event_path)
+    ml_data.result = PredictionData(
+        predictions=predictions,
+        targets=targets,
+        indices=np.arange(event_count),
+    )
+    minimum, maximum = analysis.vertex_normalization_range(analysis.DETECTOR_CONFIG)
+    truth_positions = analysis.inverse_minmax_normalize(
+        targets,
+        minimum=minimum,
+        maximum=maximum,
+    )
+    reconstructed_positions = analysis.inverse_minmax_normalize(
+        predictions,
+        minimum=minimum,
+        maximum=maximum,
+    )
+    fitqun_data = analysis.FitQunData("fiTQun", "unused")
+    fitqun_data.result = {
+        "positions": truth_positions,
+        "fitqun/e_1rpos": reconstructed_positions,
+        "directions": np.tile([0.0, 0.0, 1.0], (event_count, 1)),
+        "energies": np.linspace(100.0, 500.0, event_count),
+    }
+    _configure_small_analysis(tmp_path, monkeypatch)
+
+    analysis.run_analysis([ml_data], None, "vertex")
+    analysis.run_analysis([], fitqun_data, "vertex")
+
+    assert (tmp_path / "ML_vertex_truth_vs_prediction.png").is_file()
+    assert (tmp_path / "fiTQun_vertex_truth_vs_prediction.png").is_file()
+    output = capsys.readouterr().out
+    assert "Skipping fiTQun analysis" in output
+    assert "Skipping ML analysis" in output
 
 
 def test_energy_analysis_runs_with_configured_total_energy_keys(

@@ -16,7 +16,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from numpy.typing import ArrayLike, NDArray
 
-from analysis_tools.data import as_scalar_array, as_vector_array
+from analysis_tools.data import as_scalar_array
 from analysis_tools.io import PredictionData, load_hdf5, load_prediction_data
 from analysis_tools.metrics import (
     BootstrapEstimate,
@@ -28,16 +28,20 @@ from analysis_tools.metrics import (
     classification_efficiency,
     classification_purity,
     confusion_matrix,
-    direction_errors,
-    energy_residuals,
-    fractional_energy_residuals,
     make_bin_edges,
     predicted_labels,
-    vertex_errors,
-    vertex_residuals,
     wilson_interval,
 )
 from analysis_tools.plotting.classification import plot_confusion_matrix
+from analysis_tools.quantities import (
+    calculate_direction_quantities as calculate_direction_analysis_quantities,
+)
+from analysis_tools.quantities import (
+    calculate_energy_quantities,
+)
+from analysis_tools.quantities import (
+    calculate_vertex_quantities as calculate_vertex_analysis_quantities,
+)
 from analysis_tools.transforms.geometry import (
     compute_towall,
     compute_wall,
@@ -198,53 +202,18 @@ class DetectorConfig:
     half_height_cm: float = 1810.0
 
 
-@dataclass(frozen=True)
-class VertexQuantities:
-    """Cartesian coordinates and cylindrical radius for each event."""
-
-    x: NDArray[np.float64]
-    y: NDArray[np.float64]
-    z: NDArray[np.float64]
-    r: NDArray[np.float64]
-
-
-def calculate_vertex_quantities(positions: ArrayLike) -> VertexQuantities:
-    """Calculate x, y, z, and cylindrical radius."""
-    positions = as_vector_array(
-        positions,
-        size=3,
-        name="positions",
-    ).astype(float)
-
-    x, y, z = positions.T
-    return VertexQuantities(x=x, y=y, z=z, r=np.sqrt(x**2 + y**2))
-
-
 def calculate_vertex_residual_quantities(
     predictions: ArrayLike,
     targets: ArrayLike,
 ) -> dict[str, NDArray[np.float64]]:
     """Calculate signed x, y, z, and r residuals plus 3D error."""
-    predictions = as_vector_array(
-        predictions,
-        size=3,
-        name="predictions",
-    ).astype(float)
-    targets = as_vector_array(
-        targets,
-        size=3,
-        name="targets",
-    ).astype(float)
-
-    predicted_quantities = calculate_vertex_quantities(predictions)
-    target_quantities = calculate_vertex_quantities(targets)
-    residuals = vertex_residuals(predictions, targets)
+    quantities = calculate_vertex_analysis_quantities(predictions, targets)
     return {
-        "x": residuals[:, 0],
-        "y": residuals[:, 1],
-        "z": residuals[:, 2],
-        "r": predicted_quantities.r - target_quantities.r,
-        "error_3d": vertex_errors(predictions, targets),
+        "x": quantities.residual_x,
+        "y": quantities.residual_y,
+        "z": quantities.residual_z,
+        "r": quantities.residual_r,
+        "error_3d": quantities.errors_3d,
     }
 
 
@@ -366,18 +335,29 @@ def plot_truth_vs_prediction(
 
 
 def plot_vertex_truth_vs_prediction(
-    targets: VertexQuantities,
-    predictions: VertexQuantities,
+    targets: ArrayLike,
+    predictions: ArrayLike,
     *,
     name: str,
     color: str = "tab:blue",
 ) -> Figure:
     """Plot x, y, z, and r truth versus prediction."""
+    quantities = calculate_vertex_analysis_quantities(predictions, targets)
     figure, axes = plt.subplots(1, 4, figsize=(18.0, 4.5))
     for axis, target, prediction, label in zip(
         axes,
-        (targets.x, targets.y, targets.z, targets.r),
-        (predictions.x, predictions.y, predictions.z, predictions.r),
+        (
+            quantities.targets[:, 0],
+            quantities.targets[:, 1],
+            quantities.targets[:, 2],
+            quantities.target_r,
+        ),
+        (
+            quantities.predictions[:, 0],
+            quantities.predictions[:, 1],
+            quantities.predictions[:, 2],
+            quantities.prediction_r,
+        ),
         ("x", "y", "z", "r"),
         strict=True,
     ):
@@ -417,36 +397,38 @@ def print_vertex_statistics(
     )
 
 
-def calculate_direction_quantities(vectors: ArrayLike) -> dict[str, NDArray]:
-    """Return normalized Cartesian components and spherical angles in radians."""
-    normalized = normalize_vectors(vectors)
-    dx, dy, dz = normalized.T
-    return {
-        "dx": dx,
-        "dy": dy,
-        "dz": dz,
-        "theta": np.arccos(np.clip(dz, -1.0, 1.0)),
-        "phi": np.arctan2(dy, dx),
-        "unit": normalized,
-    }
-
-
 def calculate_direction_residuals(
     predictions: ArrayLike,
     targets: ArrayLike,
 ) -> tuple[dict[str, NDArray], dict[str, NDArray], dict[str, NDArray]]:
     """Calculate angular residuals and opening angle in radians."""
-    predicted = calculate_direction_quantities(predictions)
-    truth = calculate_direction_quantities(targets)
-    theta_residual = predicted["theta"] - truth["theta"]
-    phi_delta = predicted["phi"] - truth["phi"]
-    phi_residual = np.arctan2(np.sin(phi_delta), np.cos(phi_delta))
-    errors = {
-        "theta": theta_residual,
-        "phi": phi_residual,
-        "opening_angle": direction_errors(predictions, targets, degrees=False),
+    quantities = calculate_direction_analysis_quantities(
+        predictions,
+        targets,
+        degrees=False,
+    )
+    predicted_unit = normalize_vectors(quantities.predictions)
+    target_unit = normalize_vectors(quantities.targets)
+    predicted = {
+        "dx": predicted_unit[:, 0],
+        "dy": predicted_unit[:, 1],
+        "dz": predicted_unit[:, 2],
+        "theta": quantities.prediction_angles[:, 0],
+        "phi": quantities.prediction_angles[:, 1],
     }
-    return truth, predicted, errors
+    truth = {
+        "dx": target_unit[:, 0],
+        "dy": target_unit[:, 1],
+        "dz": target_unit[:, 2],
+        "theta": quantities.target_angles[:, 0],
+        "phi": quantities.target_angles[:, 1],
+    }
+    residuals = {
+        "theta": quantities.theta_residuals,
+        "phi": quantities.phi_residuals,
+        "opening_angle": quantities.opening_angles,
+    }
+    return truth, predicted, residuals
 
 
 def make_common_bin_edges(
@@ -655,9 +637,9 @@ def _fitqun_loaded_keys() -> tuple[str, ...]:
 
 def _common_source_indices(
     ml_datasets: list[MLData],
-    fitqun_data: FitQunData,
+    fitqun_data: FitQunData | None,
 ) -> NDArray[np.int64] | None:
-    if not USE_COMMON_EVENT_SELECTION:
+    if not USE_COMMON_EVENT_SELECTION or not ml_datasets or fitqun_data is None:
         return None
     if fitqun_data.result is None:
         raise RuntimeError(f"{fitqun_data.name} has not been loaded.")
@@ -971,9 +953,11 @@ def _energy_residual_quantities(
     predictions: ArrayLike,
     targets: ArrayLike,
 ) -> dict[str, NDArray]:
-    absolute = energy_residuals(predictions, targets)
-    relative = fractional_energy_residuals(predictions, targets)
-    return {"absolute": absolute, "relative": relative}
+    quantities = calculate_energy_quantities(predictions, targets)
+    return {
+        "absolute": quantities.residuals,
+        "relative": quantities.relative_residuals,
+    }
 
 
 def _inverse_direction_normalization(values: ArrayLike) -> NDArray[np.float64]:
@@ -1320,10 +1304,16 @@ def _plot_classification_dependencies(
 
 def run_analysis(
     ml_datasets: list[MLData],
-    fitqun_dataset: FitQunData,
+    fitqun_dataset: FitQunData | None,
     analysis_type: str,
 ) -> None:
     """Run the selected reconstruction analysis."""
+    if not ml_datasets and fitqun_dataset is None:
+        raise ValueError("Configure at least one ML dataset or fiTQun input.")
+    if not ml_datasets:
+        print("Skipping ML analysis: no ML datasets are configured.")
+    if fitqun_dataset is None:
+        print("Skipping fiTQun analysis: no fiTQun input is configured.")
     if analysis_type == "vertex":
         run_vertex_analysis(ml_datasets, fitqun_dataset)
     elif analysis_type == "energy":
@@ -1342,7 +1332,7 @@ def run_analysis(
 
 def run_vertex_analysis(
     ml_datasets: list[MLData],
-    fitqun_data: FitQunData,
+    fitqun_data: FitQunData | None,
 ) -> None:
     """Run vertex statistics, distributions, and dependence analysis."""
     OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
@@ -1356,14 +1346,17 @@ def run_vertex_analysis(
         )
         for ml_data in ml_datasets
     }
-    fitqun_event_variables = _fitqun_event_variables(
-        fitqun_data,
-        required_keys=("positions", "directions", "true_energy"),
+    fitqun_event_variables = (
+        _fitqun_event_variables(
+            fitqun_data,
+            required_keys=("positions", "directions", "true_energy"),
+        )
+        if fitqun_data is not None
+        else {}
     )
-    event_variables_by_method = {
-        **ml_event_variables,
-        fitqun_data.name: fitqun_event_variables,
-    }
+    event_variables_by_method = dict(ml_event_variables)
+    if fitqun_data is not None:
+        event_variables_by_method[fitqun_data.name] = fitqun_event_variables
     masks = _shared_selection_for_methods(event_variables_by_method)
     common_indices = _common_source_indices(ml_datasets, fitqun_data)
 
@@ -1407,8 +1400,6 @@ def run_vertex_analysis(
         event_variables = {
             key: values[selection] for key, values in event_variables.items()
         }
-        target_quantities = calculate_vertex_quantities(target_positions)
-        predicted_quantities = calculate_vertex_quantities(predicted_positions)
         quantities = calculate_vertex_residual_quantities(
             predicted_positions,
             target_positions,
@@ -1444,74 +1435,75 @@ def run_vertex_analysis(
         }
 
         figure = plot_vertex_truth_vs_prediction(
-            target_quantities,
-            predicted_quantities,
+            target_positions,
+            predicted_positions,
             name=ml_data.name,
         )
         _save_figure(figure, f"{ml_data.name}_vertex_truth_vs_prediction.png")
 
-    assert fitqun_data.result is not None
-    fitqun_mask = masks[fitqun_data.name]
-    if common_indices is not None:
-        fitqun_mask &= np.isin(
-            np.arange(len(fitqun_mask)),
-            common_indices,
+    if fitqun_data is not None:
+        assert fitqun_data.result is not None
+        fitqun_mask = masks[fitqun_data.name]
+        if common_indices is not None:
+            fitqun_mask &= np.isin(
+                np.arange(len(fitqun_mask)),
+                common_indices,
+            )
+        fitqun_truth = np.asarray(fitqun_data.result[FITQUN_TRUTH_POSITIONS_KEY])[
+            fitqun_mask
+        ]
+        fitqun_predictions = np.asarray(
+            fitqun_data.result[FITQUN_RECONSTRUCTED_POSITIONS_KEY]
+        )[fitqun_mask]
+        fitqun_event_variables = {
+            key: values[fitqun_mask] for key, values in fitqun_event_variables.items()
+        }
+        fitqun_quantities = calculate_vertex_residual_quantities(
+            fitqun_predictions,
+            fitqun_truth,
         )
-    fitqun_truth = np.asarray(fitqun_data.result[FITQUN_TRUTH_POSITIONS_KEY])[
-        fitqun_mask
-    ]
-    fitqun_predictions = np.asarray(
-        fitqun_data.result[FITQUN_RECONSTRUCTED_POSITIONS_KEY]
-    )[fitqun_mask]
-    fitqun_event_variables = {
-        key: values[fitqun_mask] for key, values in fitqun_event_variables.items()
-    }
-    fitqun_quantities = calculate_vertex_residual_quantities(
-        fitqun_predictions,
-        fitqun_truth,
-    )
-    fitqun_figure = plot_vertex_truth_vs_prediction(
-        calculate_vertex_quantities(fitqun_truth),
-        calculate_vertex_quantities(fitqun_predictions),
-        name=fitqun_data.name,
-        color=METHOD_COLORS.get(fitqun_data.name, "black"),
-    )
-    _save_figure(
-        fitqun_figure,
-        f"{fitqun_data.name}_vertex_truth_vs_prediction.png",
-    )
-    fitqun_residuals = {
-        label: fitqun_quantities[label] for label in ("x", "y", "z", "r")
-    }
-    fitqun_residual_estimates = {
-        label: bootstrap_resolution_bias(
-            values,
+        fitqun_figure = plot_vertex_truth_vs_prediction(
+            fitqun_truth,
+            fitqun_predictions,
+            name=fitqun_data.name,
+            color=METHOD_COLORS.get(fitqun_data.name, "black"),
+        )
+        _save_figure(
+            fitqun_figure,
+            f"{fitqun_data.name}_vertex_truth_vs_prediction.png",
+        )
+        fitqun_residuals = {
+            label: fitqun_quantities[label] for label in ("x", "y", "z", "r")
+        }
+        fitqun_residual_estimates = {
+            label: bootstrap_resolution_bias(
+                values,
+                resolution_quantiles=RESOLUTION_QUANTILES,
+                confidence_quantiles=BOOTSTRAP_CONFIDENCE_QUANTILES,
+                n_bootstrap=BOOTSTRAP_SAMPLES,
+                seed=BOOTSTRAP_SEED,
+                minimum_events=BOOTSTRAP_MINIMUM_EVENTS,
+            )
+            for label, values in fitqun_residuals.items()
+        }
+        fitqun_error_estimate = bootstrap_resolution(
+            fitqun_quantities["error_3d"],
             resolution_quantiles=RESOLUTION_QUANTILES,
             confidence_quantiles=BOOTSTRAP_CONFIDENCE_QUANTILES,
             n_bootstrap=BOOTSTRAP_SAMPLES,
             seed=BOOTSTRAP_SEED,
             minimum_events=BOOTSTRAP_MINIMUM_EVENTS,
         )
-        for label, values in fitqun_residuals.items()
-    }
-    fitqun_error_estimate = bootstrap_resolution(
-        fitqun_quantities["error_3d"],
-        resolution_quantiles=RESOLUTION_QUANTILES,
-        confidence_quantiles=BOOTSTRAP_CONFIDENCE_QUANTILES,
-        n_bootstrap=BOOTSTRAP_SAMPLES,
-        seed=BOOTSTRAP_SEED,
-        minimum_events=BOOTSTRAP_MINIMUM_EVENTS,
-    )
-    print_vertex_statistics(
-        fitqun_data.name,
-        fitqun_residual_estimates,
-        fitqun_error_estimate,
-    )
-    method_quantities[fitqun_data.name] = fitqun_quantities
-    method_data[fitqun_data.name] = {
-        "event_variables": fitqun_event_variables,
-        "quantities": fitqun_quantities,
-    }
+        print_vertex_statistics(
+            fitqun_data.name,
+            fitqun_residual_estimates,
+            fitqun_error_estimate,
+        )
+        method_quantities[fitqun_data.name] = fitqun_quantities
+        method_data[fitqun_data.name] = {
+            "event_variables": fitqun_event_variables,
+            "quantities": fitqun_quantities,
+        }
 
     figure = plot_vertex_distributions(method_quantities)
     _save_figure(figure, VERTEX_DISTRIBUTIONS_FILENAME)
@@ -1535,7 +1527,7 @@ def run_vertex_analysis(
 
 def run_energy_analysis(
     ml_datasets: list[MLData],
-    fitqun_data: FitQunData,
+    fitqun_data: FitQunData | None,
 ) -> None:
     """Run selectable energy, momentum, or visible-energy regression."""
     OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
@@ -1546,11 +1538,17 @@ def run_energy_analysis(
         )
         for data in ml_datasets
     }
-    fitqun_variables = _fitqun_event_variables(
-        fitqun_data,
-        required_keys=("positions", "directions", "true_energy"),
+    fitqun_variables = (
+        _fitqun_event_variables(
+            fitqun_data,
+            required_keys=("positions", "directions", "true_energy"),
+        )
+        if fitqun_data is not None
+        else {}
     )
-    variables = {**ml_variables, fitqun_data.name: fitqun_variables}
+    variables = dict(ml_variables)
+    if fitqun_data is not None:
+        variables[fitqun_data.name] = fitqun_variables
     masks = _shared_selection_for_methods(variables)
     common_indices = _common_source_indices(ml_datasets, fitqun_data)
     method_data: dict[str, dict[str, dict[str, NDArray]]] = {}
@@ -1584,38 +1582,39 @@ def run_energy_analysis(
         )
         _save_figure(figure, f"{data.name}_{ENERGY_QUANTITY}_truth_vs_prediction.png")
 
-    assert fitqun_data.result is not None
-    fitqun_selection = masks[fitqun_data.name].copy()
-    if common_indices is not None:
-        fitqun_selection &= np.isin(
-            np.arange(len(fitqun_selection)),
-            common_indices,
+    if fitqun_data is not None:
+        assert fitqun_data.result is not None
+        fitqun_selection = masks[fitqun_data.name].copy()
+        if common_indices is not None:
+            fitqun_selection &= np.isin(
+                np.arange(len(fitqun_selection)),
+                common_indices,
+            )
+        truth = _fitqun_energy_values(fitqun_data.result, truth=True)
+        prediction = _fitqun_energy_values(fitqun_data.result, truth=False)
+        truth, prediction = truth[fitqun_selection], prediction[fitqun_selection]
+        fitqun_event_variables = {
+            key: value[fitqun_selection] for key, value in fitqun_variables.items()
+        }
+        method_quantities[fitqun_data.name] = _energy_residual_quantities(
+            prediction,
+            truth,
         )
-    truth = _fitqun_energy_values(fitqun_data.result, truth=True)
-    prediction = _fitqun_energy_values(fitqun_data.result, truth=False)
-    truth, prediction = truth[fitqun_selection], prediction[fitqun_selection]
-    fitqun_event_variables = {
-        key: value[fitqun_selection] for key, value in fitqun_variables.items()
-    }
-    method_quantities[fitqun_data.name] = _energy_residual_quantities(
-        prediction,
-        truth,
-    )
-    method_data[fitqun_data.name] = {
-        "event_variables": fitqun_event_variables,
-        "quantities": method_quantities[fitqun_data.name],
-    }
-    figure = _plot_task_truth_vs_prediction(
-        truth,
-        prediction,
-        name=fitqun_data.name,
-        label=quantity_name,
-        unit=unit,
-    )
-    _save_figure(
-        figure,
-        f"{fitqun_data.name}_{ENERGY_QUANTITY}_truth_vs_prediction.png",
-    )
+        method_data[fitqun_data.name] = {
+            "event_variables": fitqun_event_variables,
+            "quantities": method_quantities[fitqun_data.name],
+        }
+        figure = _plot_task_truth_vs_prediction(
+            truth,
+            prediction,
+            name=fitqun_data.name,
+            label=quantity_name,
+            unit=unit,
+        )
+        _save_figure(
+            figure,
+            f"{fitqun_data.name}_{ENERGY_QUANTITY}_truth_vs_prediction.png",
+        )
 
     _print_regression_summaries(method_quantities, ("absolute", "relative"))
     plot_value_distributions(
@@ -1647,7 +1646,7 @@ def run_energy_analysis(
 
 def run_direction_analysis(
     ml_datasets: list[MLData],
-    fitqun_data: FitQunData,
+    fitqun_data: FitQunData | None,
 ) -> None:
     """Run spherical direction and angular-error analysis."""
     OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
@@ -1658,11 +1657,17 @@ def run_direction_analysis(
         )
         for data in ml_datasets
     }
-    fitqun_variables = _fitqun_event_variables(
-        fitqun_data,
-        required_keys=("positions", "directions", "true_energy"),
+    fitqun_variables = (
+        _fitqun_event_variables(
+            fitqun_data,
+            required_keys=("positions", "directions", "true_energy"),
+        )
+        if fitqun_data is not None
+        else {}
     )
-    variables = {**ml_variables, fitqun_data.name: fitqun_variables}
+    variables = dict(ml_variables)
+    if fitqun_data is not None:
+        variables[fitqun_data.name] = fitqun_variables
     masks = _shared_selection_for_methods(variables)
     common_indices = _common_source_indices(ml_datasets, fitqun_data)
     method_data: dict[str, dict[str, dict[str, NDArray]]] = {}
@@ -1695,39 +1700,40 @@ def run_direction_analysis(
         )
         _save_figure(figure, f"{data.name}_direction_truth_vs_prediction.png")
 
-    assert fitqun_data.result is not None
-    fitqun_selection = masks[fitqun_data.name].copy()
-    if common_indices is not None:
-        fitqun_selection &= np.isin(
-            np.arange(len(fitqun_selection)),
-            common_indices,
+    if fitqun_data is not None:
+        assert fitqun_data.result is not None
+        fitqun_selection = masks[fitqun_data.name].copy()
+        if common_indices is not None:
+            fitqun_selection &= np.isin(
+                np.arange(len(fitqun_selection)),
+                common_indices,
+            )
+        truth = np.asarray(fitqun_data.result[FITQUN_TRUTH_DIRECTIONS_KEY])[
+            fitqun_selection
+        ]
+        prediction = np.asarray(
+            fitqun_data.result[FITQUN_RECONSTRUCTED_DIRECTIONS_KEY]
+        )[fitqun_selection]
+        fitqun_event_variables = {
+            key: value[fitqun_selection] for key, value in fitqun_variables.items()
+        }
+        truth_quantities, predicted_quantities, residual_quantities = (
+            calculate_direction_residuals(
+                prediction,
+                truth,
+            )
         )
-    truth = np.asarray(fitqun_data.result[FITQUN_TRUTH_DIRECTIONS_KEY])[
-        fitqun_selection
-    ]
-    prediction = np.asarray(fitqun_data.result[FITQUN_RECONSTRUCTED_DIRECTIONS_KEY])[
-        fitqun_selection
-    ]
-    fitqun_event_variables = {
-        key: value[fitqun_selection] for key, value in fitqun_variables.items()
-    }
-    truth_quantities, predicted_quantities, residual_quantities = (
-        calculate_direction_residuals(
-            prediction,
-            truth,
+        method_quantities[fitqun_data.name] = residual_quantities
+        method_data[fitqun_data.name] = {
+            "event_variables": fitqun_event_variables,
+            "quantities": residual_quantities,
+        }
+        figure = _plot_direction_truth_vs_prediction(
+            truth_quantities,
+            predicted_quantities,
+            name=fitqun_data.name,
         )
-    )
-    method_quantities[fitqun_data.name] = residual_quantities
-    method_data[fitqun_data.name] = {
-        "event_variables": fitqun_event_variables,
-        "quantities": residual_quantities,
-    }
-    figure = _plot_direction_truth_vs_prediction(
-        truth_quantities,
-        predicted_quantities,
-        name=fitqun_data.name,
-    )
-    _save_figure(figure, f"{fitqun_data.name}_direction_truth_vs_prediction.png")
+        _save_figure(figure, f"{fitqun_data.name}_direction_truth_vs_prediction.png")
 
     _print_regression_summaries(
         method_quantities,
@@ -1769,7 +1775,7 @@ def run_direction_analysis(
 
 def run_classification_analysis(
     ml_datasets: list[MLData],
-    fitqun_data: FitQunData,
+    fitqun_data: FitQunData | None,
 ) -> None:
     """Run confusion-matrix, efficiency, purity, and mis-PID analysis."""
     OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
@@ -1780,11 +1786,17 @@ def run_classification_analysis(
         )
         for data in ml_datasets
     }
-    fitqun_variables = _fitqun_event_variables(
-        fitqun_data,
-        required_keys=("positions", "directions", "true_energy", "label"),
+    fitqun_variables = (
+        _fitqun_event_variables(
+            fitqun_data,
+            required_keys=("positions", "directions", "true_energy", "label"),
+        )
+        if fitqun_data is not None
+        else {}
     )
-    variables = {**ml_variables, fitqun_data.name: fitqun_variables}
+    variables = dict(ml_variables)
+    if fitqun_data is not None:
+        variables[fitqun_data.name] = fitqun_variables
     masks = _shared_selection_for_methods(variables)
     common_indices = _common_source_indices(ml_datasets, fitqun_data)
     method_results: dict[str, dict[str, NDArray]] = {}
@@ -1803,77 +1815,80 @@ def run_classification_analysis(
             },
         }
 
-    assert fitqun_data.result is not None
-    fitqun_selection = masks[fitqun_data.name].copy()
-    if common_indices is not None:
-        fitqun_selection &= np.isin(
-            np.arange(len(fitqun_selection)),
-            common_indices,
-        )
-    fitqun_targets = np.asarray(fitqun_data.result[FITQUN_TRUTH_LABELS_KEY]).reshape(
-        -1
-    )[fitqun_selection]
-    if not np.all(np.isfinite(fitqun_targets)):
-        raise ValueError("fiTQun truth labels must contain only finite values.")
-    integer_fitqun_targets = fitqun_targets.astype(np.int64)
-    if not np.array_equal(fitqun_targets, integer_fitqun_targets):
-        raise ValueError("fiTQun truth labels must be integer-valued.")
-    fitqun_targets = integer_fitqun_targets
-    hypothesis_labels = np.asarray(tuple(FITQUN_CLASSIFICATION_KEYS), dtype=int)
-    if len(hypothesis_labels) < 2:
-        raise ValueError("Configure at least two fiTQun classification hypotheses.")
-    hypothesis_values = np.column_stack(
-        [
-            np.asarray(fitqun_data.result[key]).reshape(-1)
-            for key in FITQUN_CLASSIFICATION_KEYS.values()
-        ]
-    )[fitqun_selection]
-    if not np.all(np.isfinite(hypothesis_values)):
-        raise ValueError("fiTQun classification scores must be finite.")
-    if FITQUN_CLASSIFICATION_DECIDER is not None:
-        decision = np.asarray(FITQUN_CLASSIFICATION_DECIDER(hypothesis_values))
-        if (
-            decision.ndim != 1
-            or not np.issubdtype(decision.dtype, np.number)
-            or not np.all(np.isfinite(decision))
-        ):
-            raise ValueError(
-                "The fiTQun classification decider must return finite "
-                "one-dimensional indices."
+    if fitqun_data is not None:
+        assert fitqun_data.result is not None
+        fitqun_selection = masks[fitqun_data.name].copy()
+        if common_indices is not None:
+            fitqun_selection &= np.isin(
+                np.arange(len(fitqun_selection)),
+                common_indices,
             )
-        winner_indices = decision.astype(np.int64)
-        if not np.array_equal(decision, winner_indices):
+        fitqun_targets = np.asarray(
+            fitqun_data.result[FITQUN_TRUTH_LABELS_KEY]
+        ).reshape(-1)[fitqun_selection]
+        if not np.all(np.isfinite(fitqun_targets)):
+            raise ValueError("fiTQun truth labels must contain only finite values.")
+        integer_fitqun_targets = fitqun_targets.astype(np.int64)
+        if not np.array_equal(fitqun_targets, integer_fitqun_targets):
+            raise ValueError("fiTQun truth labels must be integer-valued.")
+        fitqun_targets = integer_fitqun_targets
+        hypothesis_labels = np.asarray(tuple(FITQUN_CLASSIFICATION_KEYS), dtype=int)
+        if len(hypothesis_labels) < 2:
+            raise ValueError("Configure at least two fiTQun classification hypotheses.")
+        hypothesis_values = np.column_stack(
+            [
+                np.asarray(fitqun_data.result[key]).reshape(-1)
+                for key in FITQUN_CLASSIFICATION_KEYS.values()
+            ]
+        )[fitqun_selection]
+        if not np.all(np.isfinite(hypothesis_values)):
+            raise ValueError("fiTQun classification scores must be finite.")
+        if FITQUN_CLASSIFICATION_DECIDER is not None:
+            decision = np.asarray(FITQUN_CLASSIFICATION_DECIDER(hypothesis_values))
+            if (
+                decision.ndim != 1
+                or not np.issubdtype(decision.dtype, np.number)
+                or not np.all(np.isfinite(decision))
+            ):
+                raise ValueError(
+                    "The fiTQun classification decider must return finite "
+                    "one-dimensional indices."
+                )
+            winner_indices = decision.astype(np.int64)
+            if not np.array_equal(decision, winner_indices):
+                raise ValueError(
+                    "The fiTQun classification decider must return integer indices."
+                )
+        elif FITQUN_SCORE_PREFERENCE == "minimum":
+            winner_indices = np.argmin(hypothesis_values, axis=1)
+        elif FITQUN_SCORE_PREFERENCE == "maximum":
+            winner_indices = np.argmax(hypothesis_values, axis=1)
+        else:
+            raise ValueError("FITQUN_SCORE_PREFERENCE must be 'minimum' or 'maximum'.")
+        if winner_indices.shape != (len(hypothesis_values),):
             raise ValueError(
-                "The fiTQun classification decider must return integer indices."
+                "The fiTQun classification decider must return one hypothesis index "
+                "per event."
             )
-    elif FITQUN_SCORE_PREFERENCE == "minimum":
-        winner_indices = np.argmin(hypothesis_values, axis=1)
-    elif FITQUN_SCORE_PREFERENCE == "maximum":
-        winner_indices = np.argmax(hypothesis_values, axis=1)
-    else:
-        raise ValueError("FITQUN_SCORE_PREFERENCE must be 'minimum' or 'maximum'.")
-    if winner_indices.shape != (len(hypothesis_values),):
-        raise ValueError(
-            "The fiTQun classification decider must return one hypothesis index "
-            "per event."
-        )
-    if np.any((winner_indices < 0) | (winner_indices >= len(hypothesis_labels))):
-        raise ValueError("The fiTQun classification decider returned invalid indices.")
-    fitqun_predictions = hypothesis_labels[winner_indices]
-    method_results[fitqun_data.name] = {
-        "predictions": fitqun_predictions,
-        "targets": fitqun_targets,
-        "event_variables": {
-            key: value[fitqun_selection] for key, value in fitqun_variables.items()
-        },
-    }
+        if np.any((winner_indices < 0) | (winner_indices >= len(hypothesis_labels))):
+            raise ValueError(
+                "The fiTQun classification decider returned invalid indices."
+            )
+        fitqun_predictions = hypothesis_labels[winner_indices]
+        method_results[fitqun_data.name] = {
+            "predictions": fitqun_predictions,
+            "targets": fitqun_targets,
+            "event_variables": {
+                key: value[fitqun_selection] for key, value in fitqun_variables.items()
+            },
+        }
 
-    class_labels = np.asarray(
-        CLASS_LABELS
-        if CLASS_LABELS is not None
-        else _ml_score_labels(ml_datasets[0].predictions),
-        dtype=int,
-    )
+    if CLASS_LABELS is not None:
+        class_labels = np.asarray(CLASS_LABELS, dtype=int)
+    elif ml_datasets:
+        class_labels = _ml_score_labels(ml_datasets[0].predictions)
+    else:
+        class_labels = np.asarray(tuple(FITQUN_CLASSIFICATION_KEYS), dtype=int)
     expected_labels = set(class_labels)
     for name, result in method_results.items():
         unexpected = set(result["targets"]) - expected_labels
@@ -1927,7 +1942,7 @@ def run_classification_analysis(
 # Example input and analysis settings
 # ============================================================
 
-# Set these ML paths to the output arrays for ANALYSIS_TYPE.
+# Set ml_datasets to [] to run fiTQun only.
 ml_data_1 = MLData(
     name="GAT",
     targets_path="path/to/gat/targets.npy",
@@ -1944,6 +1959,7 @@ ml_data_2 = MLData(
 )
 ml_datasets = [ml_data_1, ml_data_2]
 
+# Set fitqun_data to None to run ML only.
 fitqun_data = FitQunData(
     name="fiTQun",
     data_path="path/to/fitqun.hy",
@@ -2079,9 +2095,12 @@ def main() -> None:
     """Load configured inputs and run the selected analysis."""
     if ANALYSIS_TYPE not in FITQUN_RECONSTRUCTION_KEYS:
         raise ValueError(f"Unsupported ANALYSIS_TYPE: {ANALYSIS_TYPE!r}.")
+    if not ml_datasets and fitqun_data is None:
+        raise ValueError("Configure at least one ML dataset or fiTQun input.")
     for data in ml_datasets:
         data.load()
-    fitqun_data.load(keys=_fitqun_loaded_keys())
+    if fitqun_data is not None:
+        fitqun_data.load(keys=_fitqun_loaded_keys())
     run_analysis(
         ml_datasets=ml_datasets,
         fitqun_dataset=fitqun_data,
