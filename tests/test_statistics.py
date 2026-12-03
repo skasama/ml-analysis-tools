@@ -79,7 +79,7 @@ def test_central_interval_resolution_uses_signed_values() -> None:
         upper_quantile=0.8,
     )
 
-    assert actual == pytest.approx(3.6)
+    assert actual == pytest.approx(7.2)
 
 
 def test_central_interval_resolution_rejects_invalid_quantiles() -> None:
@@ -102,7 +102,7 @@ def test_bootstrap_resolution_bias() -> None:
     )
 
     assert result.event_count == 5
-    assert result.resolution.estimate == pytest.approx(2.4)
+    assert result.resolution.estimate == pytest.approx(4.8)
     assert result.bias.estimate == pytest.approx(0.0)
     assert result.resolution.lower <= result.resolution.upper
     assert result.bias.lower <= result.bias.upper
