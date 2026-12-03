@@ -344,7 +344,7 @@ def binned_bootstrap_resolution_bias(
             [resolution_lower, resolution_upper],
             axis=1,
         )
-        resolution_samples = (quantiles[1] - quantiles[0]) / 2.0
+        resolution_samples = (quantiles[1] - quantiles[0])
         bias_samples = np.mean(resampled, axis=1)
 
         resolution_lower_bound[bin_index], resolution_upper_bound[bin_index] = (
